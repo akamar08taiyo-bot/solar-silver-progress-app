@@ -50,7 +50,7 @@ const browser = await chromium.launch();
   await page.evaluate(() => { delete window.__fakeFS['members/mihon@example.com']; });
   await page.addInitScript(() => { window.__fakeFS && delete window.__fakeFS['members/mihon@example.com']; });
   await page.reload();
-  await page.getByText('このアカウントはまだ使えません').waitFor({timeout: 20000});
+  await page.getByRole('button', {name: '利用を申請'}).waitFor({timeout: 20000});
   assert.equal(await page.evaluate(() => localStorage.getItem('solar_silver_member_cache')), null);
   log('登録を消された人は、覚えた登録があっても止まる');
   await ctx.close();
@@ -68,15 +68,15 @@ const browser = await chromium.launch();
   log('ログアウトでログイン画面に戻り、開き直してもログインが要る');
   await ctx.close();
 }
-// 4. 登録していない人 → 「まだ使えません」とメールアドレス。データは開かない
+// 4. 登録していない人 → 申請の画面（メールアドレスを出す）。データは開かない
 {
   const {ctx, page} = await openProgress(browser, {lib, html, seedFS: seed(), authUser: stranger});
-  await page.getByText('このアカウントはまだ使えません').waitFor({timeout: 20000});
+  await page.getByRole('button', {name: '利用を申請'}).waitFor({timeout: 20000});
   assert.ok(await page.getByText('tanin@example.com').isVisible());
   assert.equal(await page.getByText('合計・見込み').count(), 0);
   assert.deepEqual(await readPaths(page), []);
   await page.screenshot({path: path.join(out, '4-not-allowed.png')});
-  log('未登録の人はメールアドレスを出して止まる（何も読まない・書かない）');
+  log('未登録の人は申請の画面で止まる（データは読まない・書かない）');
   await page.getByRole('button', {name: '別のアカウントでログインする'}).click();
   await page.getByRole('button', {name: 'Google でログイン'}).waitFor({timeout: 20000});
   await ctx.close();
@@ -89,6 +89,46 @@ const browser = await chromium.launch();
   await page.getByRole('button', {name: 'Google でログイン'}).waitFor({timeout: 20000});
   assert.equal(await page.getByText('合計・見込み').count(), 0);
   log('匿名ログイン・前の版の営業所設定では開かない');
+  await ctx.close();
+}
+// 6. 申請 → 管理者が営業所を登録（今までのデータを使う）→ 承認 → 申請した画面のまま自動で開く
+{
+  const boss = {uid: 'g9', email: 'kanri@example.com', displayName: '見本 管理', providerData: [{providerId: 'google.com'}]};
+  const seedFS = {
+    ...seed(),
+    'admins/kanri@example.com': {note: '管理者'},
+    // 前の版で大分の端末が書いた、データの置き場所の一覧
+    'artifacts/solar-silver-head-office/public/data/branches/solar-silver-oita-test': {appId: 'solar-silver-oita-test', branchId: '大分', branchName: '大分営業所', updatedAt: '2026-11-30T00:00:00Z'},
+  };
+  delete seedFS['members/mihon@example.com'];
+  const {ctx, page, errors} = await openProgress(browser, {lib, html, seedFS, authUser: boss});
+  await page.getByRole('button', {name: '利用を申請'}).waitFor({timeout: 20000});
+  assert.equal(await page.getByLabel('お名前').inputValue(), '見本 管理');
+  await page.getByLabel('営業所').selectOption('大分営業所');
+  await page.getByRole('button', {name: '利用を申請'}).click();
+  await page.getByText('申請しました（承認待ち）').waitFor({timeout: 20000});
+  await page.screenshot({path: path.join(out, '6-requested.png')});
+  log('未登録の人は営業所と名前を選んで申請できる（承認待ちと出る）');
+  await page.getByRole('button', {name: '利用者の管理（管理者）'}).click();
+  await page.getByRole('button', {name: /^営業所/}).click();
+  await page.getByLabel('登録する営業所').selectOption('大分営業所');
+  await page.getByLabel('データ').selectOption({value: 'solar-silver-oita-test'});
+  await page.getByRole('button', {name: '登録', exact: true}).click();
+  await page.getByText('大分営業所 を登録しました').waitFor();
+  assert.equal((await page.evaluate(() => window.__fakeFS['offices/大分'])).appId, 'solar-silver-oita-test');
+  await page.getByRole('button', {name: /^申請/}).click();
+  await page.screenshot({path: path.join(out, '6-admin.png')});
+  await page.getByRole('button', {name: '承認'}).click();
+  await page.getByText('見本 管理 さんを承認しました').waitFor();
+  const m = await page.evaluate(() => window.__fakeFS['members/kanri@example.com']);
+  assert.equal(m.appId, 'solar-silver-oita-test');
+  assert.equal(await page.evaluate(() => window.__fakeFS['accessRequests/kanri@example.com']), undefined);
+  log('管理者は営業所を登録（今までのデータを引き継ぐ）して承認できる');
+  await page.getByRole('button', {name: '閉じる'}).click();
+  await page.getByText('大分営業所 合計・見込み').first().waitFor({timeout: 20000});
+  assert.ok(await page.getByRole('button', {name: '利用者の管理'}).isVisible());
+  assert.deepEqual(errors, []);
+  log('承認されると、そのまま大分のデータが開く（管理者には「利用者の管理」）');
   await ctx.close();
 }
 await browser.close();

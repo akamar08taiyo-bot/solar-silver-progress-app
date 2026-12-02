@@ -619,14 +619,148 @@ const LoginScreen = () => {
   );
 };
 
-const NotAllowedScreen = ({ email, failed = false }) => (
-  <AuthCard>
-    <h1 className="text-xl font-bold text-center text-slate-800 mb-3">このアカウントはまだ使えません</h1>
-    <p className="text-sm text-center text-slate-600 font-bold leading-relaxed">{failed ? '登録の確認ができませんでした。通信を確かめて、もう一度開いてください。' : '管理者に、次のメールアドレスの登録を頼んでください。'}</p>
-    <p className="my-5 text-center text-base font-bold text-slate-800 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 break-all select-all">{email}</p>
-    <button type="button" onClick={() => signOut(auth).catch(() => {})} className="w-full bg-white text-slate-700 font-bold py-3 rounded-xl border border-slate-200 hover:bg-slate-50">別のアカウントでログインする</button>
-  </AuthCard>
-);
+const OFFICE_NAMES = ['小倉営業所', '小倉南営業所', '八幡西営業所', '八幡東営業所', '行橋営業所', '田川営業所', '飯塚営業所', '福岡南営業所', '福岡西営業所', '福岡東営業所', '久留米営業所', '大牟田営業所', '佐賀営業所', '長崎営業所', '大村営業所', '壱岐営業所', '熊本営業所', '熊本北営業所', '大分営業所'];
+const officeIdOf = (name) => String(name || '').replace(/営業所$/, '').trim();
+const randomKey = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 10);
+const nowIso = () => new Date().toISOString();
+
+// 登録されていない人：営業所を選んで「利用を申請」。管理者が承認すると、この画面のまま自動で開く
+const RequestScreen = ({ user, failed = false, isAdmin = false, onOpenAdmin }) => {
+  const [request, setRequest] = useState(undefined);
+  const [branchName, setBranchName] = useState(() => { try { return JSON.parse(localStorage.getItem('taiyo_portal_session') || 'null')?.office || ''; } catch { return ''; } });
+  const [name, setName] = useState(user.displayName || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => onSnapshot(doc(db, 'accessRequests', user.email), (snap) => setRequest(snap.exists() ? snap.data() : null), () => setRequest(null)), [user.email]);
+  const submit = async () => {
+    if (!branchName) return setError('営業所を選んでください');
+    if (!name.trim()) return setError('お名前を入れてください');
+    setBusy(true); setError('');
+    try {
+      await setDoc(doc(db, 'accessRequests', user.email), { email: user.email, name: name.trim().slice(0, 50), branchName, requestedAt: nowIso() });
+    } catch { setError('申請できませんでした。もう一度お試しください。'); }
+    setBusy(false);
+  };
+  const cancel = async () => { try { await deleteDoc(doc(db, 'accessRequests', user.email)); } catch {} };
+  return (
+    <AuthCard>
+      {failed ? (
+        <p className="text-sm text-center text-red-600 font-bold leading-relaxed mb-4">登録の確認ができませんでした。通信を確かめて、開き直してください。</p>
+      ) : request ? (
+        <>
+          <h1 className="text-xl font-bold text-center text-slate-800 mb-3">申請しました（承認待ち）</h1>
+          <p className="text-sm text-center text-slate-600 font-bold leading-relaxed">管理者が承認すると、この画面のまま自動で開きます。</p>
+          <div className="my-5 text-sm font-bold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 space-y-1">
+            <div>営業所：{request.branchName}</div><div>お名前：{request.name}</div><div className="break-all">アカウント：{user.email}</div>
+          </div>
+          <button type="button" onClick={cancel} className="w-full bg-white text-slate-700 font-bold py-3 rounded-xl border border-slate-200 hover:bg-slate-50">申請を取り下げる</button>
+        </>
+      ) : request === null ? (
+        <>
+          <h1 className="text-xl font-bold text-center text-slate-800 mb-2">利用の申請</h1>
+          <p className="text-sm text-center text-slate-600 font-bold leading-relaxed mb-5">このアカウントはまだ使えません。営業所とお名前を選んで申請してください。管理者が承認すると使えるようになります。</p>
+          <label htmlFor="req-office" className="block text-sm font-bold text-slate-700">営業所</label>
+          <select id="req-office" value={branchName} onChange={(e) => { setBranchName(e.target.value); setError(''); }} className="mt-1 mb-4 w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 font-bold">
+            <option value="">営業所を選択してください</option>
+            {OFFICE_NAMES.map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+          <label htmlFor="req-name" className="block text-sm font-bold text-slate-700">お名前</label>
+          <input id="req-name" value={name} onChange={(e) => { setName(e.target.value); setError(''); }} placeholder="例：見本 太郎" className="mt-1 mb-2 w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 font-bold" {...JAPANESE_TEXT_INPUT_PROPS} />
+          <p className="text-xs text-slate-500 font-bold break-all mb-4">アカウント：{user.email}</p>
+          <button type="button" onClick={submit} disabled={busy} className="w-full bg-blue-500 text-white font-bold py-4 rounded-xl shadow-md hover:bg-blue-600 disabled:opacity-60">利用を申請</button>
+          {error && <p className="mt-3 text-red-500 text-xs font-bold text-center">{error}</p>}
+        </>
+      ) : <p className="text-center text-sm text-slate-500 font-bold">確認中…</p>}
+      {isAdmin && <button type="button" onClick={onOpenAdmin} className="mt-3 w-full bg-slate-800 text-white font-bold py-3 rounded-xl">利用者の管理（管理者）</button>}
+      <button type="button" onClick={() => signOut(auth).catch(() => {})} className="mt-3 w-full text-xs font-bold text-slate-500 underline">別のアカウントでログインする</button>
+    </AuthCard>
+  );
+};
+
+// 管理者：申請の承認・利用者の取り消し・営業所（データの置き場所）の登録。書けるのは admins に登録した人だけ（ルール）
+const AdminScreen = ({ adminEmail, onClose }) => {
+  const [tab, setTab] = useState('requests');
+  const [requests, setRequests] = useState([]);
+  const [members, setMembers] = useState([]);
+  const [offices, setOffices] = useState([]);
+  const [legacy, setLegacy] = useState([]);
+  const [pick, setPick] = useState({});
+  const [newOffice, setNewOffice] = useState({ name: '', source: 'new' });
+  const [message, setMessage] = useState('');
+  const list = (snap) => snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+  useEffect(() => {
+    const u = [
+      onSnapshot(collection(db, 'accessRequests'), (s) => setRequests(list(s).sort((a, b) => String(a.requestedAt).localeCompare(String(b.requestedAt)))), () => {}),
+      onSnapshot(collection(db, 'members'), (s) => setMembers(list(s).sort((a, b) => String(a.branchName).localeCompare(String(b.branchName), 'ja'))), () => {}),
+      onSnapshot(collection(db, 'offices'), (s) => setOffices(list(s).sort((a, b) => String(a.branchName).localeCompare(String(b.branchName), 'ja'))), () => {}),
+      // 前の版で各営業所の端末が書いた、データの置き場所の一覧（今までのデータを引き継ぐときに使う）
+      onSnapshot(collection(db, 'artifacts', 'solar-silver-head-office', 'public', 'data', 'branches'), (s) => setLegacy(list(s)), () => {}),
+    ];
+    return () => u.forEach((f) => f());
+  }, []);
+  const flash = (t) => { setMessage(t); setTimeout(() => setMessage(''), 3000); };
+  const officeFor = (req) => pick[req.id] ?? (offices.find((o) => o.branchName === req.branchName)?.id || '');
+  const approve = async (req) => {
+    const o = offices.find((x) => x.id === officeFor(req));
+    if (!o) return flash('営業所を選んでください（なければ「営業所」で登録）');
+    const b = writeBatch(db);
+    b.set(doc(db, 'members', req.id), { email: req.id, name: req.name || '', branchId: o.id, branchName: o.branchName, appId: o.appId, approvedAt: nowIso(), approvedBy: adminEmail });
+    b.delete(doc(db, 'accessRequests', req.id));
+    await b.commit().then(() => flash(`${req.name || req.id} さんを承認しました`), () => flash('承認できませんでした'));
+  };
+  const reject = async (req) => { if (window.confirm(`${req.name || req.id} さんの申請を断りますか？`)) await deleteDoc(doc(db, 'accessRequests', req.id)).catch(() => {}); };
+  const revoke = async (m) => { if (window.confirm(`${m.name || m.id} さんを使えないようにしますか？`)) await deleteDoc(doc(db, 'members', m.id)).then(() => flash('取り消しました'), () => flash('取り消せませんでした')); };
+  const addOffice = async () => {
+    const name = newOffice.name;
+    if (!name) return flash('営業所を選んでください');
+    const id = officeIdOf(name);
+    const old = newOffice.source !== 'new' ? legacy.find((l) => l.id === newOffice.source) : null;
+    const appId = old ? old.appId || old.id : `solar-silver-${id}-${randomKey()}`;
+    await setDoc(doc(db, 'offices', id), { branchName: name, appId, createdAt: nowIso() }).then(() => { flash(`${name} を登録しました`); setNewOffice({ name: '', source: 'new' }); }, () => flash('登録できませんでした'));
+  };
+  const tabBtn = (k, label, n) => <button type="button" onClick={() => setTab(k)} className={`px-4 py-2 rounded-xl font-bold text-sm ${tab === k ? 'bg-blue-500 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>{label}{n ? `（${n}）` : ''}</button>;
+  const row = 'bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center gap-3';
+  return (
+    <div className="min-h-screen bg-slate-50 p-4 sm:p-8">
+      <div className="max-w-3xl mx-auto space-y-5">
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-xl font-bold text-slate-800">利用者の管理</h1>
+          <button type="button" onClick={onClose} className="text-sm font-bold text-slate-600 bg-white border border-slate-200 px-4 py-2 rounded-xl">閉じる</button>
+        </div>
+        <div className="flex gap-2 flex-wrap">{tabBtn('requests', '申請', requests.length)}{tabBtn('members', '利用者', members.length)}{tabBtn('offices', '営業所', offices.length)}</div>
+        {message && <p className="text-sm font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2">{message}</p>}
+        {tab === 'requests' && (requests.length === 0 ? <p className="text-sm font-bold text-slate-500">申請はありません</p> : requests.map((r) => (
+          <div key={r.id} className={row}>
+            <div className="flex-1 min-w-0"><div className="font-bold text-slate-800">{r.name || '（名前なし）'}</div><div className="text-xs text-slate-500 font-bold break-all">{r.id}・希望：{r.branchName}</div></div>
+            <select aria-label={`${r.name}の営業所`} value={officeFor(r)} onChange={(e) => setPick((p) => ({ ...p, [r.id]: e.target.value }))} className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-bold text-sm">
+              <option value="">営業所を選ぶ</option>{offices.map((o) => <option key={o.id} value={o.id}>{o.branchName}</option>)}
+            </select>
+            <div className="flex gap-2"><button type="button" onClick={() => approve(r)} className="bg-blue-500 text-white font-bold px-4 py-2 rounded-xl text-sm">承認</button><button type="button" onClick={() => reject(r)} className="bg-white border border-slate-200 text-slate-600 font-bold px-4 py-2 rounded-xl text-sm">断る</button></div>
+          </div>)))}
+        {tab === 'members' && (members.length === 0 ? <p className="text-sm font-bold text-slate-500">利用者はまだいません</p> : members.map((m) => (
+          <div key={m.id} className={row}>
+            <div className="flex-1 min-w-0"><div className="font-bold text-slate-800">{m.name || '（名前なし）'}・{m.branchName}</div><div className="text-xs text-slate-500 font-bold break-all">{m.id}</div></div>
+            <button type="button" onClick={() => revoke(m)} className="bg-white border border-red-200 text-red-600 font-bold px-4 py-2 rounded-xl text-sm">使えないようにする</button>
+          </div>)))}
+        {tab === 'offices' && (
+          <div className="space-y-3">
+            {offices.map((o) => <div key={o.id} className={row}><div className="flex-1 font-bold text-slate-800">{o.branchName}</div><div className="text-xs text-slate-400 font-bold">{members.filter((m) => m.appId === o.appId).length} 人</div></div>)}
+            <div className="bg-white border border-dashed border-slate-300 rounded-xl p-4 space-y-3">
+              <div className="font-bold text-slate-800">営業所を登録する</div>
+              <select aria-label="登録する営業所" value={newOffice.name} onChange={(e) => setNewOffice((v) => ({ ...v, name: e.target.value }))} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-bold">
+                <option value="">営業所を選ぶ</option>{OFFICE_NAMES.filter((n) => !offices.some((o) => o.branchName === n)).map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+              <select aria-label="データ" value={newOffice.source} onChange={(e) => setNewOffice((v) => ({ ...v, source: e.target.value }))} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-bold">
+                <option value="new">新しく始める（データなし）</option>
+                {legacy.map((l) => <option key={l.id} value={l.id}>今までのデータを使う：{l.branchName || l.branchId}（{String(l.updatedAt || '').slice(0, 10)}）</option>)}
+              </select>
+              <button type="button" onClick={addOffice} className="bg-blue-500 text-white font-bold px-4 py-2 rounded-xl text-sm">登録</button>
+            </div>
+          </div>)}
+      </div>
+    </div>
+  );
+};
 
 const NewEntryForm = React.memo(({ salespersons, onSubmit, selectedStaffId, onStaffChange }) => {
   const [data, setData] = useState({ customerName: '', careHomeName: '', category: RENTAL_CATEGORIES[0], source: sources[0], amount: '', status: '未確定', isCarryOver: false, billingType: 'full', hospitalPlanDate: '' });
@@ -1507,7 +1641,7 @@ const PDFTemplate = React.forwardRef(({ branchName, currentMonth, branchSummary,
   );
 });
 
-const MainApp = ({ branchSetting }) => {
+const MainApp = ({ branchSetting, isAdmin = false, onOpenAdmin = () => {} }) => {
   const BRANCH_ID = branchSetting.id;
   const BRANCH_NAME = branchSetting.name;
   const appId = typeof __app_id !== 'undefined' ? __app_id : branchSetting.appId;
@@ -2321,6 +2455,7 @@ const MainApp = ({ branchSetting }) => {
         <div className="max-w-6xl mx-auto px-5 h-20 flex items-center justify-between">
           <div className="flex items-center gap-4"><div className="hidden sm:block"><a href="https://akamar08taiyo-bot.github.io/taiyo-portal/" className="taiyo-portal-back">← 業務アプリポータルへ戻る</a></div><ShieldCheck size={32} className="text-blue-500 hidden sm:block" /><div><h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">受注残・進捗管理表</h1><p className="text-xs font-bold text-blue-500">{BRANCH_NAME}</p></div></div>
           <div className="flex items-center gap-3">
+            {isAdmin && <button onClick={onOpenAdmin} className="hidden sm:block text-xs font-bold text-white bg-slate-800 px-3 py-2 rounded-xl">利用者の管理</button>}
             <button onClick={handleLogout} className="hidden sm:block text-xs font-bold text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3 py-2 rounded-xl">ログアウト</button>
             <button onClick={() => setShowUpdateConfirm(true)} className="flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 sm:px-3 py-2 rounded-xl"><CheckCircle2 size={15} /><span className="hidden sm:inline">更新確認</span><span className="sm:hidden">確認</span></button>
             <div className="hidden md:flex items-center bg-slate-50 rounded-xl p-1 shadow-inner border border-slate-200"><button onClick={() => setZoomLevel((p) => Math.max(0.6, p - 0.1))} className="p-1.5 text-slate-600 hover:text-blue-500 hover:bg-white rounded-lg"><ZoomOut size={16} /></button><span className="text-xs font-bold text-slate-800 w-10 text-center">{Math.round(zoomLevel * 100)}%</span><button onClick={() => setZoomLevel((p) => Math.min(1.5, p + 0.1))} className="p-1.5 text-slate-600 hover:text-blue-500 hover:bg-white rounded-lg"><ZoomIn size={16} /></button></div>
@@ -3122,43 +3257,49 @@ const HeadOfficeRankingList = ({ title, rows, valueLabel, valueFormat }) => (
 );
 
 const App = () => {
-  const [state, setState] = useState({ status: 'checking' });
+  const [authUser, setAuthUser] = useState(undefined); // undefined＝確かめ中、null＝未ログイン
+  const [member, setMember] = useState(undefined); // undefined＝確かめ中、null＝未登録
+  const [memberFailed, setMemberFailed] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [showAdmin, setShowAdmin] = useState(false);
   useEffect(() => onAuthStateChanged(auth, async (u) => {
-    if (!u) { setState({ status: 'signedOut' }); return; }
     // 前の版の匿名ログインが残っていれば外す（Google のアカウントだけを使う）
-    const isGoogle = (u.providerData || []).some((p) => p?.providerId === 'google.com');
-    if (!isGoogle || !u.email) {
-      await signOut(auth).catch(() => {});
-      return;
-    }
+    if (u && (!(u.providerData || []).some((p) => p?.providerId === 'google.com') || !u.email)) { await signOut(auth).catch(() => {}); return; }
     localStorage.removeItem('solar_silver_branch_setting'); // 前の版のアクセスコードの設定は使わない
-    const cached = readMemberCache(u.email);
+    setAuthUser(u || null);
     // 2回目から：覚えた登録ですぐ開き、登録の確認は裏で行う
-    setState(cached ? { status: 'ready', branchSetting: toBranchSetting(cached) } : { status: 'checking' });
-    try {
-      const snap = await getDoc(doc(db, 'members', u.email));
+    setMember(u ? (readMemberCache(u.email) || undefined) : undefined);
+    setShowAdmin(false);
+  }), []);
+  useEffect(() => {
+    if (!authUser) return undefined;
+    const email = authUser.email;
+    const offMember = onSnapshot(doc(db, 'members', email), (snap) => {
       const m = snap.exists() ? snap.data() : null;
+      setMemberFailed(false);
       if (m && m.appId && m.branchId) {
-        const next = { email: u.email, branchId: String(m.branchId), branchName: String(m.branchName || ''), appId: String(m.appId) };
+        const next = { email, branchId: String(m.branchId), branchName: String(m.branchName || ''), appId: String(m.appId) };
         writeMemberCache(next);
-        // 営業所が変わったときだけ画面を開き直す（同じなら何もしない）
-        if (!cached || cached.appId !== next.appId || cached.branchName !== next.branchName) setState({ status: 'ready', branchSetting: toBranchSetting(next) });
+        setMember((prev) => (prev && prev.appId === next.appId && prev.branchName === next.branchName ? prev : next));
       } else {
         writeMemberCache(null);
-        setState({ status: 'notAllowed', email: u.email });
+        setMember(null);
       }
-    } catch (e) {
-      console.error(e);
-      const denied = String(e?.code || '') === 'permission-denied';
+    }, (e) => {
       // ルールで読めない＝登録がない。通信の失敗なら、覚えた登録があればそのまま使う
-      if (denied) { writeMemberCache(null); setState({ status: 'notAllowed', email: u.email }); }
-      else if (!cached) setState({ status: 'notAllowed', email: u.email, failed: true });
-    }
-  }), []);
-  if (state.status === 'checking') return <LoadingScreen />;
-  if (state.status === 'signedOut') return <LoginScreen />;
-  if (state.status === 'notAllowed') return <NotAllowedScreen email={state.email} failed={state.failed} />;
-  return <MainApp branchSetting={state.branchSetting} />;
+      if (String(e?.code || '') === 'permission-denied') { writeMemberCache(null); setMember(null); return; }
+      setMemberFailed(true);
+      setMember((prev) => (prev === undefined ? null : prev));
+    });
+    const offAdmin = onSnapshot(doc(db, 'admins', email), (snap) => setIsAdmin(snap.exists()), () => setIsAdmin(false));
+    return () => { offMember(); offAdmin(); };
+  }, [authUser]);
+  if (authUser === undefined) return <LoadingScreen />;
+  if (!authUser) return <LoginScreen />;
+  if (showAdmin && isAdmin) return <AdminScreen adminEmail={authUser.email} onClose={() => setShowAdmin(false)} />;
+  if (member === undefined) return <LoadingScreen />;
+  if (!member) return <RequestScreen user={authUser} failed={memberFailed} isAdmin={isAdmin} onOpenAdmin={() => setShowAdmin(true)} />;
+  return <MainApp key={member.appId} branchSetting={toBranchSetting(member)} isAdmin={isAdmin} onOpenAdmin={() => setShowAdmin(true)} />;
 };
 
 createRoot(document.getElementById('root')).render(<App />);
