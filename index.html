@@ -114,7 +114,10 @@ const STATUS_RENTAL = ['未確定', '確定済'];
 const STATUS_SALES = ['未売上', '売上済'];
 const STATUS_HOSPITAL_PLAN = ['入院（予定）', '退院（予定）'];
 const HEAD_OFFICE_SETTING_CODE = '本社';
-const HEAD_OFFICE_ACCESS_CODE = 'TSS000';
+// 本社アクセスコードは平文で持たず、createAccessKey('solar-silver-head-office', コード) の結果だけを持つ。
+const HEAD_OFFICE_ACCESS_CHECK = '123351ftqyyvm';
+// 旧版で保存された本社端末設定（設定コード「本社」「本社管理」「本社営業所」＋本社アクセスコードから作った accessKey）
+const LEGACY_HEAD_OFFICE_ACCESS_KEYS = ['f8jpvy323i54', '1v2ttt1v5ae2b', 'op93wc98rl9b'];
 const HEAD_OFFICE_DIRECTORY_APP_ID = 'solar-silver-head-office';
 
 const DEFAULT_CHART_CONFIG = {
@@ -237,7 +240,7 @@ const createAccessKey = (branchCode, accessCode) => {
 
 const isHeadOfficeCredential = (branchCode, accessCode) => {
   const code = String(branchCode || '').trim();
-  return code.includes(HEAD_OFFICE_SETTING_CODE) && String(accessCode || '').trim() === HEAD_OFFICE_ACCESS_CODE;
+  return code.includes(HEAD_OFFICE_SETTING_CODE) && createAccessKey('solar-silver-head-office', String(accessCode || '')) === HEAD_OFFICE_ACCESS_CHECK;
 };
 
 const createHeadOfficeSetting = () => ({ id: 'head-office', name: '本社管理', accessKey: 'head-office', isHeadOffice: true });
@@ -247,12 +250,13 @@ const isStoredHeadOfficeSetting = (setting) => {
   const id = String(setting?.id || '');
   const name = String(setting?.name || '');
   if (!id.includes(HEAD_OFFICE_SETTING_CODE) && !name.includes(HEAD_OFFICE_SETTING_CODE)) return false;
-  return setting?.accessKey === createAccessKey(id, HEAD_OFFICE_ACCESS_CODE);
+  return LEGACY_HEAD_OFFICE_ACCESS_KEYS.includes(setting?.accessKey);
 };
 
+// 本社画面で常に表示する営業所。アクセスコードは平文で持たず、createAccessKey(営業所コード, アクセスコード) の結果だけを持つ。
 const KNOWN_HEAD_OFFICE_BRANCHES = [
-  { branchId: '行橋', branchName: '行橋営業所', accessCode: 'TSS250' },
-  { branchId: '田川', branchName: '田川営業所', accessCode: 'TSS110' }
+  { branchId: '行橋', branchName: '行橋営業所', accessKey: 'sutpib1yy3cr8' },
+  { branchId: '田川', branchName: '田川営業所', accessKey: 'a9lwuc19u77n8' }
 ];
 
 const isHeadOfficeBranchRecord = (branch) => {
@@ -262,10 +266,8 @@ const isHeadOfficeBranchRecord = (branch) => {
   return branchId.includes(HEAD_OFFICE_SETTING_CODE) || branchName.includes(HEAD_OFFICE_SETTING_CODE) || appId.includes('head-office');
 };
 
-const createBranchAppId = (branchId, accessCode) => `solar-silver-${branchId}-${createAccessKey(branchId, accessCode)}`;
-
 const getKnownHeadOfficeBranches = () => KNOWN_HEAD_OFFICE_BRANCHES.map((branch) => ({
-  appId: createBranchAppId(branch.branchId, branch.accessCode),
+  appId: `solar-silver-${branch.branchId}-${branch.accessKey}`,
   branchId: branch.branchId,
   branchName: branch.branchName,
   source: 'known'
