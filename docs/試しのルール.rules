@@ -1,0 +1,68 @@
+rules_version = '2';
+
+// 【試しのあいだのルール】行橋で Google ログインを試すあいだだけ使う（docs/ログインの設定.md の「行橋での試し」）。
+// 新しいログイン・申請・承認（admins・members・accessRequests・offices）は本番と同じ決まり。
+// ただし前の版の画面（アクセスコード・匿名ログイン）も使えるよう、データ（artifacts）は前と同じ「ログインしていれば読み書きできる」を残す。
+// ＝守りはまだ前と同じ。試しが終わったら、firestore.rules（本番のルール）に置きかえる。
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function googleUser() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true;
+    }
+    function me() {
+      return request.auth.token.email;
+    }
+    function isAdmin() {
+      return googleUser() && exists(/databases/$(database)/documents/admins/$(me()));
+    }
+    function memberDoc() {
+      return /databases/$(database)/documents/members/$(me());
+    }
+    function isMember() {
+      return googleUser() && exists(memberDoc());
+    }
+    function canUseApp(appId) {
+      return isMember() && get(memberDoc()).data.appId == appId;
+    }
+
+    // 管理者の印（管理画面で作る）。本人は自分の印があるかだけ読める
+    match /admins/{email} {
+      allow read: if googleUser() && me() == email;
+      allow write: if false;
+    }
+
+    // 承認された人。本人は自分の分を読める。書く（承認・取り消し）のは管理者だけ
+    match /members/{email} {
+      allow read: if googleUser() && (me() == email || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    // 利用の申請。本人が自分の分だけ書ける（名前・営業所・時刻だけ）。管理者は読む・消す（承認・お断り）
+    match /accessRequests/{email} {
+      allow read: if googleUser() && (me() == email || isAdmin());
+      allow create, update: if googleUser() && me() == email
+        && request.resource.data.keys().hasOnly(['email', 'name', 'branchName', 'requestedAt'])
+        && request.resource.data.email == email
+        && request.resource.data.name is string && request.resource.data.name.size() <= 50
+        && request.resource.data.branchName is string && request.resource.data.branchName.size() <= 20
+        && request.resource.data.requestedAt is string && request.resource.data.requestedAt.size() <= 40;
+      allow delete: if isAdmin() || (googleUser() && me() == email);
+    }
+
+    // 営業所（データの置き場所 appId）。承認された人と管理者が読める。登録は管理者だけ
+    match /offices/{officeId} {
+      allow read: if isMember() || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /artifacts/{appId}/public/data/{document=**} {
+      // 試しのあいだ：前の版の画面（匿名ログイン）も使えるよう、前と同じ決まりを残す
+      allow read, write: if request.auth != null;
+    }
+
+    // ほかは誰も読み書きできない
+  }
+}

@@ -3265,7 +3265,7 @@ const App = () => {
   useEffect(() => onAuthStateChanged(auth, async (u) => {
     // 前の版の匿名ログインが残っていれば外す（Google のアカウントだけを使う）
     if (u && (!(u.providerData || []).some((p) => p?.providerId === 'google.com') || !u.email)) { await signOut(auth).catch(() => {}); return; }
-    localStorage.removeItem('solar_silver_branch_setting'); // 前の版のアクセスコードの設定は使わない
+    // 前の版のアクセスコードの設定（solar_silver_branch_setting）は読まない。試しのあいだは前の版の画面も使うので消さない
     setAuthUser(u || null);
     // 2回目から：覚えた登録ですぐ開き、登録の確認は裏で行う
     setMember(u ? (readMemberCache(u.email) || undefined) : undefined);
