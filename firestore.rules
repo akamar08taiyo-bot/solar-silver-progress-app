@@ -1,0 +1,51 @@
+rules_version = '2';
+
+// Firebase プロジェクト jyutyu-fc9f9 の Firestore のルール。
+// Firebase の管理画面 → Firestore Database → ルール に、このファイルの中身をそのまま貼って「公開」する。
+//
+// ・受注残・進捗管理：Google でログインした人のうち、members/<メールアドレス> に登録された人だけが、
+//   登録に書いた営業所（appId）のデータだけを読み書きできる。本社の一覧（solar-silver-head-office）は誰も使えない。
+// ・申請書・見積書作成（住宅改修・特定福祉用具）のクラウド同期 taiyo-jutaku-…：中身は端末で暗号化してから送っている。
+//   今はまだ Google ログインに対応していないので、ログイン（匿名を含む）していれば読み書きできるままにする。
+//   申請書アプリを Google ログインに対応させたら、下の「あとで」の行に切りかえる。
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function googleUser() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true;
+    }
+    function memberDoc() {
+      return /databases/$(database)/documents/members/$(request.auth.token.email);
+    }
+    function isMember() {
+      return googleUser() && exists(memberDoc());
+    }
+    // 1人が複数の営業所を使うときは、members の appIds（リスト）にも書ける
+    function canUseApp(appId) {
+      return isMember() && (
+        get(memberDoc()).data.appId == appId
+        || (get(memberDoc()).data.get('appIds', []) is list && appId in get(memberDoc()).data.get('appIds', []))
+      );
+    }
+
+    // 利用者の登録。自分の登録だけ読める。書くのは管理画面（管理者）だけ
+    match /members/{email} {
+      allow read: if googleUser() && request.auth.token.email == email;
+      allow write: if false;
+    }
+
+    // 受注残・進捗管理
+    match /artifacts/{appId}/public/data/{document=**} {
+      allow read, write: if appId.matches('solar-silver-.*') && appId != 'solar-silver-head-office' && canUseApp(appId);
+
+      // 申請書・見積書作成のクラウド同期（暗号化済み）
+      allow read, write: if appId.matches('taiyo-jutaku-[0-9a-f]+') && request.auth != null;
+      // あとで（申請書アプリを Google ログインに対応させたら、上の1行をこれに置きかえる）
+      // allow read, write: if appId.matches('taiyo-jutaku-[0-9a-f]+') && isMember();
+    }
+
+    // ほかは誰も読み書きできない
+  }
+}

@@ -17,18 +17,19 @@ const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const log = (s) => console.log(`• ${s}`);
 
 const APP = 'artifacts/solar-silver-yukuhashi-test/public/data';
-const branch = JSON.stringify({id: 'yukuhashi', name: '行橋営業所', accessKey: 'test'});
+// ログインは Google（にせ）。members に登録した人の営業所のデータを開く
+const authUser = {uid: 'g1', email: 'mihon@example.com', providerData: [{providerId: 'google.com'}]};
 const manual = {customerName: '見本 一郎', careHomeName: '見本居宅', category: '住宅改修', source: '居宅', amount: 50000, status: '未売上', isCarryOver: false, isMoveToPrevious: false, isApplying: false, completionDocumentSubmittedDate: '', billingType: 'full', targetMonth: '2026-12', salespersonId: 1, createdAt: '2026-12-01T00:00:00.000Z'};
 // 前の版で入れた行（taiyoLink・taiyoSynced を持つ）。金額が変わっても書きかえない
 const linkedBefore = {...manual, customerName: '見本 花子', amount: 120000, taiyoLink: 'jutaku:j1', taiyoSynced: {customerName: '見本 花子', careHomeName: '見本居宅', amount: 120000, salespersonId: 1, targetMonth: '2026-12'}};
 const seedFS = {
+  'members/mihon@example.com': {branchId: 'yukuhashi', branchName: '行橋営業所', appId: 'solar-silver-yukuhashi-test'},
   [`${APP}/staff/1`]: {id: 1, name: '見本 太郎', orderIndex: 0},
   [`${APP}/orders/order_manual`]: manual,
   [`${APP}/orders/order_linked`]: linkedBefore,
 };
 const summary = (rows) => JSON.stringify({v: 1, updatedAt: Date.now(), rows});
 const local = {
-  solar_silver_branch_setting: branch,
   'taiyo-jutaku-sales-v1': summary([
     {id: 'j1', customer: '見本 花子', staff: '見本 太郎', careOffice: '見本居宅', month: '2026-12', amount: 150000, office: '行橋営業所'},
     {id: 'j2', customer: '見本 二子', staff: '見本 太郎', careOffice: '見本地域包括支援センター', month: '2026-12', amount: 80000, office: '行橋営業所'},
@@ -38,7 +39,7 @@ const local = {
 
 const browser = await chromium.launch({env: {...process.env, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8'}});
 for (const [name, viewport] of [['pc', {width: 1366, height: 900}], ['phone', {width: 390, height: 844}]]) {
-  const {ctx, page, errors, blocked} = await openProgress(browser, {lib, html, seedFS, local, viewport});
+  const {ctx, page, errors, blocked} = await openProgress(browser, {lib, html, seedFS, local, authUser, viewport});
   await page.getByText('受注残・進捗管理表').first().waitFor({timeout: 20000});
   await page.getByText('行橋営業所 合計・見込み').first().waitFor({timeout: 20000});
   await page.evaluate(() => window.dispatchEvent(new Event('focus'))); // 前は画面に戻ったときに読み直していた

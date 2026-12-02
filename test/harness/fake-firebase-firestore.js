@@ -25,6 +25,7 @@ const emit = () => {
     }
   }
 };
+export const getDoc = async (ref) => snapOf(ref);
 export const onSnapshot = (ref, next) => {
   const s = {ref, next};
   subs.add(s);

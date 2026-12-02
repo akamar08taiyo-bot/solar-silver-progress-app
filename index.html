@@ -74,8 +74,8 @@ import {
   ZoomOut
 } from 'lucide-react';
 import { initializeApp } from 'firebase/app';
-import { getAuth, onAuthStateChanged, signInAnonymously, signInWithCustomToken } from 'firebase/auth';
-import { collection, deleteDoc, doc, getFirestore, onSnapshot, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import { collection, deleteDoc, doc, getDoc, getFirestore, onSnapshot, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 
 let firebaseConfig = {
   apiKey: 'AIzaSyCpONyN6JE1_Xa08vjb2YJ_vwYQhKFQTng',
@@ -113,12 +113,6 @@ const sources = ['包括', '居宅', '退院/連携室', 'その他'];
 const STATUS_RENTAL = ['未確定', '確定済'];
 const STATUS_SALES = ['未売上', '売上済'];
 const STATUS_HOSPITAL_PLAN = ['入院（予定）', '退院（予定）'];
-const HEAD_OFFICE_SETTING_CODE = '本社';
-// 本社アクセスコードは平文で持たず、createAccessKey('solar-silver-head-office', コード) の結果だけを持つ。
-const HEAD_OFFICE_ACCESS_CHECK = '123351ftqyyvm';
-// 旧版で保存された本社端末設定（設定コード「本社」「本社管理」「本社営業所」＋本社アクセスコードから作った accessKey）
-const LEGACY_HEAD_OFFICE_ACCESS_KEYS = ['f8jpvy323i54', '1v2ttt1v5ae2b', 'op93wc98rl9b'];
-const HEAD_OFFICE_DIRECTORY_APP_ID = 'solar-silver-head-office';
 
 const DEFAULT_CHART_CONFIG = {
   overall: { rentalNew: 40, bed: 15, renovation: 2500000, equipment: 700000 },
@@ -222,62 +216,6 @@ const isTodayDateTime = (value) => {
   if (Number.isNaN(date.getTime())) return false;
   const today = new Date();
   return date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate();
-};
-
-const createAccessKey = (branchCode, accessCode) => {
-  const source = `${branchCode.trim().toLowerCase()}::${accessCode.trim()}`;
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let i = 0; i < source.length; i++) {
-    const ch = source.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return `${(h2 >>> 0).toString(36)}${(h1 >>> 0).toString(36)}`;
-};
-
-const isHeadOfficeCredential = (branchCode, accessCode) => {
-  const code = String(branchCode || '').trim();
-  return code.includes(HEAD_OFFICE_SETTING_CODE) && createAccessKey('solar-silver-head-office', String(accessCode || '')) === HEAD_OFFICE_ACCESS_CHECK;
-};
-
-const createHeadOfficeSetting = () => ({ id: 'head-office', name: '本社管理', accessKey: 'head-office', isHeadOffice: true });
-
-const isStoredHeadOfficeSetting = (setting) => {
-  if (setting?.isHeadOffice) return true;
-  const id = String(setting?.id || '');
-  const name = String(setting?.name || '');
-  if (!id.includes(HEAD_OFFICE_SETTING_CODE) && !name.includes(HEAD_OFFICE_SETTING_CODE)) return false;
-  return LEGACY_HEAD_OFFICE_ACCESS_KEYS.includes(setting?.accessKey);
-};
-
-// 本社画面で常に表示する営業所。アクセスコードは平文で持たず、createAccessKey(営業所コード, アクセスコード) の結果だけを持つ。
-const KNOWN_HEAD_OFFICE_BRANCHES = [
-  { branchId: '行橋', branchName: '行橋営業所', accessKey: 'sutpib1yy3cr8' },
-  { branchId: '田川', branchName: '田川営業所', accessKey: 'a9lwuc19u77n8' }
-];
-
-const isHeadOfficeBranchRecord = (branch) => {
-  const branchId = String(branch?.branchId || '');
-  const branchName = String(branch?.branchName || '');
-  const appId = String(branch?.appId || '');
-  return branchId.includes(HEAD_OFFICE_SETTING_CODE) || branchName.includes(HEAD_OFFICE_SETTING_CODE) || appId.includes('head-office');
-};
-
-const getKnownHeadOfficeBranches = () => KNOWN_HEAD_OFFICE_BRANCHES.map((branch) => ({
-  appId: `solar-silver-${branch.branchId}-${branch.accessKey}`,
-  branchId: branch.branchId,
-  branchName: branch.branchName,
-  source: 'known'
-}));
-
-const mergeHeadOfficeBranches = (remoteBranches) => {
-  const map = new Map();
-  getKnownHeadOfficeBranches().forEach((branch) => map.set(branch.appId, branch));
-  remoteBranches.filter((branch) => !isHeadOfficeBranchRecord(branch)).forEach((branch) => map.set(branch.appId, branch));
-  return Array.from(map.values()).sort((a, b) => String(a.branchName).localeCompare(String(b.branchName), 'ja'));
 };
 
 const JAPANESE_TEXT_INPUT_PROPS = {
@@ -623,80 +561,58 @@ const BacklogTotalCard = ({ totalAmt, baseAmt = totalAmt, hospitalPlanAmt = 0, n
   );
 };
 
-// ポータル(taiyo-portal)でログイン済みなら、選んだ営業所名だけ分かるようにヒント表示する。
-// 設定コード・アクセスコードは営業所ごとに既存データと紐づく重要な値のため、推測して自動入力はしない。
-const portalSessionOfficeName = () => {
-  try {
-    const s = JSON.parse(localStorage.getItem('taiyo_portal_session') || 'null');
-    return (s && s.office) ? s.office : '';
-  } catch { return ''; }
-};
+// ログインは Google アカウント（Firebase Authentication）。どの営業所のデータを使えるかは、
+// 管理者が Firebase の管理画面で作る members/<メールアドレス>（{ branchId, branchName, appId }）で決まる。
+// データの読み書きは Firestore のルールで「members に登録された人が、自分の営業所の appId だけ」に限る（firestore.rules）。
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-const SetupScreen = ({ onComplete }) => {
-  const [branchCode, setBranchCode] = useState('');
-  const [accessCode, setAccessCode] = useState('');
-  const [error, setError] = useState('');
-  const portalOffice = portalSessionOfficeName();
-  const officeNames = ["小倉営業所","小倉南営業所","八幡西営業所","八幡東営業所","行橋営業所","田川営業所","飯塚営業所","福岡南営業所","福岡西営業所","福岡東営業所","久留米営業所","大牟田営業所","佐賀営業所","長崎営業所","大村営業所","壱岐営業所","熊本営業所","熊本北営業所","大分営業所"];
-  const [officeName, setOfficeName] = useState(() => officeNames.includes(portalOffice) ? portalOffice : '');
-  const portalOfficeShort = portalOffice.replace(/営業所$/, '');
-
-  const handleSetup = (e) => {
-    e.preventDefault();
-    const code = branchCode.trim();
-    const pass = accessCode.trim();
-    if (!code) {
-      setError('設定コードを入力してください');
-      return;
-    }
-    if (pass.length < 5) {
-      setError('アクセスコードは5文字以上で入力してください');
-      return;
-    }
-    if (isHeadOfficeCredential(code, pass)) {
-      const setting = createHeadOfficeSetting();
-      localStorage.setItem('solar_silver_branch_setting', JSON.stringify(setting));
-      onComplete(setting);
-      return;
-    }
-    const names = { yukuhashi: '行橋営業所', fukuoka: '福岡営業所', kokura: '小倉営業所' };
-    const setting = { id: code, name: officeName || names[code] || `${code}営業所`, accessKey: createAccessKey(code, pass) };
-    localStorage.setItem('solar_silver_branch_setting', JSON.stringify(setting));
-    onComplete(setting);
-  };
-
-  return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-      <div className="max-w-md w-full bg-white rounded-[2rem] shadow-xl p-8 border border-slate-200">
-        <div className="flex justify-center mb-6"><div className="w-16 h-16 bg-blue-100 rounded-2xl flex items-center justify-center text-blue-500"><Settings size={32} /></div></div>
-        <h1 className="text-2xl font-bold text-center text-slate-800 mb-2">端末設定</h1>
-        <p className="text-sm text-center text-slate-600 mb-8 font-bold leading-relaxed">初回アクセス時の設定です。<br />営業所コードと共有アクセスコードを入力してください。</p>
-        <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-bold leading-relaxed text-amber-800">
-          以前の画面が出ない場合も、前と同じ営業所コードとアクセスコードを入力すると保存済みデータを読み込めます。
-        </div>
-        {portalOffice && (
-          <div className="mb-5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-bold leading-relaxed text-blue-800">
-            ポータルで選択した営業所：{portalOffice}。設定コードは、この営業所の他の端末で使っているものと同じ文字列を入力してください（分からない場合は所長・担当者にご確認ください。自動入力はしていません）。
-          </div>
-        )}
-        <form onSubmit={handleSetup} className="space-y-5">
-          <div>
-            <label htmlFor="setup-office" className="block text-sm font-bold text-slate-700">営業所</label>
-            <select id="setup-office" value={officeName} onChange={(e) => setOfficeName(e.target.value)} className="mt-2 w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3.5 font-bold text-lg outline-none focus:border-blue-400">
-              <option value="">営業所を選択してください</option>
-              {officeNames.map((name) => <option key={name} value={name}>{name}</option>)}
-            </select>
-          </div>
-          <input value={branchCode} onChange={(e) => { setBranchCode(e.target.value); setError(''); }} placeholder={portalOfficeShort ? `設定コード (例: ${portalOfficeShort})` : '設定コード (例: 行橋)'} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3.5 font-bold text-lg outline-none focus:border-blue-400 text-center shadow-sm" {...JAPANESE_TEXT_INPUT_PROPS} />
-          <input type="password" value={accessCode} onChange={(e) => { setAccessCode(e.target.value); setError(''); }} placeholder="アクセスコード（5文字以上）" className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3.5 font-bold text-lg outline-none focus:border-blue-400 text-center shadow-sm" />
-          <p className="text-[11px] text-slate-500 font-bold leading-relaxed text-center">同じ営業所で使う端末には、同じ営業所コードとアクセスコードを入力してください。</p>
-          {error && <p className="text-red-500 text-xs font-bold text-center">{error}</p>}
-          <button type="submit" className="w-full bg-blue-500 text-white font-bold py-4 rounded-xl shadow-md hover:bg-blue-600 active:scale-95 transition-all text-lg">設定を保存して開始</button>
-        </form>
-      </div>
+const AuthCard = ({ children }) => (
+  <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+    <div className="max-w-md w-full bg-white rounded-[2rem] shadow-xl p-8 border border-slate-200">
+      <div className="flex justify-center mb-6"><div className="w-16 h-16 bg-blue-100 rounded-2xl flex items-center justify-center text-blue-500"><ShieldCheck size={32} /></div></div>
+      {children}
+      <div className="mt-6 text-center"><a href="https://akamar08taiyo-bot.github.io/taiyo-portal/" className="text-xs font-bold text-slate-500 underline">← 業務アプリポータルへ戻る</a></div>
     </div>
+  </div>
+);
+
+const LoginScreen = () => {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const handleLogin = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (e) {
+      const code = String(e?.code || '');
+      if (code.includes('popup-blocked')) setError('ログインの小さな画面が止められました。ブラウザの「ポップアップを許可」にしてから、もう一度押してください。');
+      else if (code.includes('popup-closed') || code.includes('cancelled-popup')) setError('');
+      else if (code.includes('unauthorized-domain')) setError('このサイトはまだログインの許可がありません。管理者に連絡してください（Firebase の「承認済みドメイン」）。');
+      else setError('ログインできませんでした。もう一度お試しください。');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <AuthCard>
+      <h1 className="text-2xl font-bold text-center text-slate-800 mb-2">受注残・進捗管理</h1>
+      <p className="text-sm text-center text-slate-600 mb-8 font-bold leading-relaxed">Google アカウントでログインしてください。<br />使えるのは、管理者が登録したアカウントだけです。</p>
+      <button type="button" onClick={handleLogin} disabled={busy} className="w-full bg-blue-500 text-white font-bold py-4 rounded-xl shadow-md hover:bg-blue-600 active:scale-95 transition-all text-lg disabled:opacity-60">{busy ? 'ログイン中…' : 'Google でログイン'}</button>
+      {error && <p className="mt-4 text-red-500 text-xs font-bold text-center leading-relaxed">{error}</p>}
+    </AuthCard>
   );
 };
+
+const NotAllowedScreen = ({ email, failed = false }) => (
+  <AuthCard>
+    <h1 className="text-xl font-bold text-center text-slate-800 mb-3">このアカウントはまだ使えません</h1>
+    <p className="text-sm text-center text-slate-600 font-bold leading-relaxed">{failed ? '登録の確認ができませんでした。通信を確かめて、もう一度開いてください。' : '管理者に、次のメールアドレスの登録を頼んでください。'}</p>
+    <p className="my-5 text-center text-base font-bold text-slate-800 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 break-all select-all">{email}</p>
+    <button type="button" onClick={() => signOut(auth).catch(() => {})} className="w-full bg-white text-slate-700 font-bold py-3 rounded-xl border border-slate-200 hover:bg-slate-50">別のアカウントでログインする</button>
+  </AuthCard>
+);
 
 const NewEntryForm = React.memo(({ salespersons, onSubmit, selectedStaffId, onStaffChange }) => {
   const [data, setData] = useState({ customerName: '', careHomeName: '', category: RENTAL_CATEGORIES[0], source: sources[0], amount: '', status: '未確定', isCarryOver: false, billingType: 'full', hospitalPlanDate: '' });
@@ -1580,8 +1496,7 @@ const PDFTemplate = React.forwardRef(({ branchName, currentMonth, branchSummary,
 const MainApp = ({ branchSetting }) => {
   const BRANCH_ID = branchSetting.id;
   const BRANCH_NAME = branchSetting.name;
-  const BRANCH_ACCESS_KEY = branchSetting.accessKey || 'legacy';
-  const appId = typeof __app_id !== 'undefined' ? __app_id : `solar-silver-${BRANCH_ID}-${BRANCH_ACCESS_KEY}`;
+  const appId = typeof __app_id !== 'undefined' ? __app_id : branchSetting.appId;
   const masterConfirmKey = `solar_silver_master_confirmed_${appId}`;
   const [user, setUser] = useState(null);
   const [authInitialized, setAuthInitialized] = useState(false);
@@ -1628,12 +1543,10 @@ const MainApp = ({ branchSetting }) => {
     setTimeout(() => setNotification(null), type === 'error' ? 6000 : 2000);
   }, []);
   const showError = useCallback((text) => showMessage(text, 'error'), [showMessage]);
-  const handleResetBranchSetting = useCallback(() => {
-    if (!window.confirm('営業所設定を変更しますか？この端末の保存済み設定だけを削除します。')) return;
-    localStorage.removeItem('solar_silver_branch_setting');
-    localStorage.removeItem(masterConfirmKey);
-    window.location.reload();
-  }, [masterConfirmKey]);
+  const handleLogout = useCallback(() => {
+    if (!window.confirm('ログアウトしますか？次に使うときは、もう一度 Google でログインします。')) return;
+    signOut(auth).finally(() => window.location.reload());
+  }, []);
 
   useEffect(() => {
     setIsMasterConfirmed(localStorage.getItem(masterConfirmKey) === 'true');
@@ -1719,24 +1632,10 @@ const MainApp = ({ branchSetting }) => {
     };
   }, []);
 
-  useEffect(() => {
-    const initAuth = async () => {
-      try {
-        let signedIn = false;
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          try {
-            await signInWithCustomToken(auth, __initial_auth_token);
-            signedIn = true;
-          } catch {}
-        }
-        if (!signedIn) await signInAnonymously(auth);
-      } finally {
-        setAuthInitialized(true);
-      }
-    };
-    initAuth();
-    return onAuthStateChanged(auth, setUser);
-  }, []);
+  useEffect(() => onAuthStateChanged(auth, (u) => {
+    setUser(u);
+    setAuthInitialized(true);
+  }), []);
 
   useEffect(() => {
     if (!authInitialized || !user || !appId) return;
@@ -1780,17 +1679,7 @@ const MainApp = ({ branchSetting }) => {
   }, [appId, authInitialized, entryStaffId, user]);
 
   useEffect(() => {
-    if (!authInitialized || !user || !appId || branchSetting.isHeadOffice) return;
-    setDoc(doc(db, 'artifacts', HEAD_OFFICE_DIRECTORY_APP_ID, 'public', 'data', 'branches', appId), {
-      appId,
-      branchId: BRANCH_ID,
-      branchName: BRANCH_NAME,
-      updatedAt: new Date().toISOString()
-    }, { merge: true }).catch(() => {});
-  }, [BRANCH_ID, BRANCH_NAME, appId, authInitialized, branchSetting.isHeadOffice, user]);
-
-  useEffect(() => {
-    if (!authInitialized || !user || !appId || branchSetting.isHeadOffice || loginRecordedRef.current) return;
+    if (!authInitialized || !user || !appId || loginRecordedRef.current) return;
     loginRecordedRef.current = true;
     const deviceIdKey = 'solar_silver_device_id';
     let deviceId = localStorage.getItem(deviceIdKey);
@@ -1806,9 +1695,10 @@ const MainApp = ({ branchSetting }) => {
       deviceId,
       deviceName: navigator.platform || 'unknown',
       userAgent: navigator.userAgent || '',
-      authUid: user.uid || ''
+      authUid: user.uid || '',
+      email: user.email || ''
     }).catch(() => {});
-  }, [BRANCH_ID, BRANCH_NAME, appId, authInitialized, branchSetting.isHeadOffice, user]);
+  }, [BRANCH_ID, BRANCH_NAME, appId, authInitialized, user]);
 
   const basePath = useMemo(() => ['artifacts', appId, 'public', 'data'], [appId]);
   const currentOrders = useMemo(() => orders.filter((o) => o.targetMonth === currentMonth), [orders, currentMonth]);
@@ -2416,7 +2306,7 @@ const MainApp = ({ branchSetting }) => {
         <div className="max-w-6xl mx-auto px-5 h-20 flex items-center justify-between">
           <div className="flex items-center gap-4"><div className="hidden sm:block"><a href="https://akamar08taiyo-bot.github.io/taiyo-portal/" className="taiyo-portal-back">← 業務アプリポータルへ戻る</a></div><ShieldCheck size={32} className="text-blue-500 hidden sm:block" /><div><h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">受注残・進捗管理表</h1><p className="text-xs font-bold text-blue-500">{BRANCH_NAME}</p></div></div>
           <div className="flex items-center gap-3">
-            <button onClick={handleResetBranchSetting} className="hidden sm:block text-xs font-bold text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3 py-2 rounded-xl">設定変更</button>
+            <button onClick={handleLogout} className="hidden sm:block text-xs font-bold text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3 py-2 rounded-xl">ログアウト</button>
             <button onClick={() => setShowUpdateConfirm(true)} className="flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 sm:px-3 py-2 rounded-xl"><CheckCircle2 size={15} /><span className="hidden sm:inline">更新確認</span><span className="sm:hidden">確認</span></button>
             <div className="hidden md:flex items-center bg-slate-50 rounded-xl p-1 shadow-inner border border-slate-200"><button onClick={() => setZoomLevel((p) => Math.max(0.6, p - 0.1))} className="p-1.5 text-slate-600 hover:text-blue-500 hover:bg-white rounded-lg"><ZoomOut size={16} /></button><span className="text-xs font-bold text-slate-800 w-10 text-center">{Math.round(zoomLevel * 100)}%</span><button onClick={() => setZoomLevel((p) => Math.min(1.5, p + 0.1))} className="p-1.5 text-slate-600 hover:text-blue-500 hover:bg-white rounded-lg"><ZoomIn size={16} /></button></div>
             <div className="flex items-center gap-2 bg-slate-50 px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl shadow-inner border border-slate-200"><Calendar size={18} className="text-slate-500 hidden sm:block" /><input type="month" value={currentMonth} onChange={(e) => setCurrentMonth(e.target.value)} className="bg-transparent border-none text-sm sm:text-base font-bold text-slate-800 outline-none cursor-pointer" /></div>
@@ -3216,299 +3106,36 @@ const HeadOfficeRankingList = ({ title, rows, valueLabel, valueFormat }) => (
   </div>
 );
 
-const HeadOfficeApp = () => {
-  const [user, setUser] = useState(null);
-  const [authInitialized, setAuthInitialized] = useState(false);
-  const [branches, setBranches] = useState([]);
-  const [branchData, setBranchData] = useState({});
-  const [currentMonth, setCurrentMonth] = useState(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  });
-  const [selectedBranch, setSelectedBranch] = useState('all');
-  const [showRankings, setShowRankings] = useState(false);
-  const [headRankingPeriod, setHeadRankingPeriod] = useState('month');
-  const [headRankingStaffId, setHeadRankingStaffId] = useState('all');
-
-  useEffect(() => {
-    const initAuth = async () => {
-      try {
-        let signedIn = false;
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          try {
-            await signInWithCustomToken(auth, __initial_auth_token);
-            signedIn = true;
-          } catch {}
-        }
-        if (!signedIn) await signInAnonymously(auth);
-      } finally {
-        setAuthInitialized(true);
-      }
-    };
-    initAuth();
-    return onAuthStateChanged(auth, setUser);
-  }, []);
-
-  useEffect(() => {
-    if (!authInitialized || !user) return;
-    return onSnapshot(collection(db, 'artifacts', HEAD_OFFICE_DIRECTORY_APP_ID, 'public', 'data', 'branches'), (snap) => {
-      setBranches(mergeHeadOfficeBranches(snap.docs.map((d) => ({ ...d.data(), id: d.id }))));
-    });
-  }, [authInitialized, user]);
-
-  useEffect(() => {
-    if (!branches.length) {
-      setBranchData({});
+const App = () => {
+  const [state, setState] = useState({ status: 'checking' });
+  useEffect(() => onAuthStateChanged(auth, async (u) => {
+    if (!u) { setState({ status: 'signedOut' }); return; }
+    // 前の版の匿名ログインが残っていれば外す（Google のアカウントだけを使う）
+    const isGoogle = (u.providerData || []).some((p) => p?.providerId === 'google.com');
+    if (!isGoogle || !u.email) {
+      await signOut(auth).catch(() => {});
       return;
     }
-    const unsubscribers = [];
-    branches.forEach((branch) => {
-      const appId = branch.appId;
-      const base = ['artifacts', appId, 'public', 'data'];
-      unsubscribers.push(onSnapshot(collection(db, ...base, 'orders'), (snap) => {
-        setBranchData((prev) => ({ ...prev, [appId]: { ...(prev[appId] || {}), branch, orders: snap.docs.map((d) => ({ ...d.data(), id: d.id })) } }));
-      }));
-      unsubscribers.push(onSnapshot(collection(db, ...base, 'staff'), (snap) => {
-        setBranchData((prev) => ({ ...prev, [appId]: { ...(prev[appId] || {}), branch, staff: snap.docs.map((d) => ({ ...d.data(), id: Number(d.id) })).sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0)) } }));
-      }));
-    });
-    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
-  }, [branches]);
-
-  const branchAppIdSet = useMemo(() => new Set(branches.map((branch) => branch.appId)), [branches]);
-  const visibleBranchData = useMemo(() => Object.values(branchData).filter((item) => item?.branch && branchAppIdSet.has(item.branch.appId) && (selectedBranch === 'all' || item.branch.appId === selectedBranch)), [branchAppIdSet, branchData, selectedBranch]);
-  const currentOrders = useMemo(() => visibleBranchData.flatMap((item) => (item.orders || []).filter((order) => getOrderAccountingMonth(order) === currentMonth).map((order) => ({ ...order, branchName: item.branch.branchName, appId: item.branch.appId }))), [currentMonth, visibleBranchData]);
-  const allSummary = useMemo(() => {
-    const summary = createEmptySummary();
-    currentOrders.forEach((order) => addOrderToSummary(summary, order));
-    return summary;
-  }, [currentOrders]);
-  const branchRows = useMemo(() => visibleBranchData.map((item) => {
-    const orders = (item.orders || []).filter((order) => getOrderAccountingMonth(order) === currentMonth);
-    const summary = createEmptySummary();
-    orders.forEach((order) => addOrderToSummary(summary, order));
-    return { ...item.branch, summary, orderCount: orders.length };
-  }).sort((a, b) => b.summary.rentalBacklogTotalAmt - a.summary.rentalBacklogTotalAmt), [currentMonth, visibleBranchData]);
-  const staffRows = useMemo(() => {
-    const rows = [];
-    visibleBranchData.forEach((item) => {
-      const staff = item.staff || [];
-      const orders = (item.orders || []).filter((order) => getOrderAccountingMonth(order) === currentMonth);
-      staff.forEach((person) => {
-        const summary = createEmptySummary();
-        orders.filter((order) => Number(order.salespersonId) === Number(person.id)).forEach((order) => addOrderToSummary(summary, order));
-        rows.push({ branchName: item.branch.branchName, staffName: person.name, summary });
-      });
-    });
-    return rows.sort((a, b) => b.summary.rentalNew.forecastCnt - a.summary.rentalNew.forecastCnt || b.summary.rentalBacklogTotalAmt - a.summary.rentalBacklogTotalAmt);
-  }, [currentMonth, visibleBranchData]);
-  const headOfficeStaffOptions = useMemo(() => {
-    const map = new Map();
-    visibleBranchData.forEach((item) => (item.staff || []).forEach((person) => map.set(`${item.branch.appId}:${person.id}`, `${item.branch.branchName} / ${person.name}`)));
-    return Array.from(map.entries()).map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label, 'ja'));
-  }, [visibleBranchData]);
-  const rankingStaffRows = useMemo(() => {
-    const months = new Set(getRankingPeriodMonths(currentMonth, headRankingPeriod));
-    const rows = [];
-    visibleBranchData.forEach((item) => {
-      const staff = item.staff || [];
-      const orders = (item.orders || []).filter((order) => months.has(getOrderAccountingMonth(order)));
-      staff.forEach((person) => {
-        const staffKey = `${item.branch.appId}:${person.id}`;
-        if (headRankingStaffId !== 'all' && headRankingStaffId !== staffKey) return;
-        const summary = createEmptySummary();
-        orders.filter((order) => Number(order.salespersonId) === Number(person.id)).forEach((order) => addOrderToSummary(summary, order));
-        rows.push({ branchName: item.branch.branchName, staffName: person.name, summary });
-      });
-    });
-    return rows.sort((a, b) => b.summary.rentalNew.forecastCnt - a.summary.rentalNew.forecastCnt || b.summary.rentalBacklogTotalAmt - a.summary.rentalBacklogTotalAmt);
-  }, [currentMonth, headRankingPeriod, headRankingStaffId, visibleBranchData]);
-  const selectedBranchRow = useMemo(() => selectedBranch === 'all' ? null : branchRows.find((row) => row.appId === selectedBranch), [branchRows, selectedBranch]);
-  const rankingRows = useMemo(() => {
-    const activeRows = rankingStaffRows.filter((row) => row.summary.rentalNew.forecastCnt || row.summary.rentalNew.forecastAmt || row.summary.bed.forecastCnt || row.summary.renovation.forecastCnt || row.summary.renovation.forecastAmt || row.summary.equipment.forecastCnt || row.summary.equipment.forecastAmt);
-    return {
-      rentalNewCount: [...activeRows].sort((a, b) => b.summary.rentalNew.forecastCnt - a.summary.rentalNew.forecastCnt || b.summary.rentalNew.forecastAmt - a.summary.rentalNew.forecastAmt).slice(0, 10),
-      rentalNewAmount: [...activeRows].sort((a, b) => b.summary.rentalNew.forecastAmt - a.summary.rentalNew.forecastAmt || b.summary.rentalNew.forecastCnt - a.summary.rentalNew.forecastCnt).slice(0, 10),
-      bedCount: [...activeRows].sort((a, b) => b.summary.bed.forecastCnt - a.summary.bed.forecastCnt || b.summary.bed.forecastAmt - a.summary.bed.forecastAmt).slice(0, 10),
-      equipmentCount: [...activeRows].sort((a, b) => b.summary.equipment.forecastCnt - a.summary.equipment.forecastCnt || b.summary.equipment.forecastAmt - a.summary.equipment.forecastAmt).slice(0, 10),
-      equipmentAmount: [...activeRows].sort((a, b) => b.summary.equipment.forecastAmt - a.summary.equipment.forecastAmt || b.summary.equipment.forecastCnt - a.summary.equipment.forecastCnt).slice(0, 10),
-      renovationCount: [...activeRows].sort((a, b) => b.summary.renovation.forecastCnt - a.summary.renovation.forecastCnt || b.summary.renovation.forecastAmt - a.summary.renovation.forecastAmt).slice(0, 10),
-      renovationAmount: [...activeRows].sort((a, b) => b.summary.renovation.forecastAmt - a.summary.renovation.forecastAmt || b.summary.renovation.forecastCnt - a.summary.renovation.forecastCnt).slice(0, 10)
-    };
-  }, [rankingStaffRows]);
-  const totalSalesForecast = allSummary.renovation.forecastAmt + allSummary.equipment.forecastAmt + allSummary.otherSales.forecastAmt;
-  const handleReset = useCallback(() => {
-    localStorage.removeItem('solar_silver_branch_setting');
-    window.location.reload();
-  }, []);
-
-  if (!authInitialized || !user) return <LoadingScreen />;
-
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 font-sans pb-12">
-      <header className="bg-white border-b border-slate-100 sticky top-0 z-50 shadow-sm">
-        <div className="max-w-7xl mx-auto px-5 h-20 flex items-center justify-between">
-          <div className="flex items-center gap-4"><ShieldCheck size={32} className="text-slate-700 hidden sm:block" /><div><h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">本社 集計ダッシュボード</h1><p className="text-xs font-bold text-slate-500">全営業所状況</p></div></div>
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-xl shadow-inner border border-slate-200"><Calendar size={18} className="text-slate-500 hidden sm:block" /><input type="month" value={currentMonth} onChange={(e) => setCurrentMonth(e.target.value)} className="bg-transparent border-none text-sm font-bold text-slate-800 outline-none cursor-pointer" /></div>
-            <button onClick={handleReset} className="text-xs font-bold text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3 py-2 rounded-xl">切替</button>
-          </div>
-        </div>
-      </header>
-      <main className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
-        <Card className="p-5 shadow-md border-blue-100 bg-white">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div>
-              <div className="text-xs font-extrabold text-blue-600 tracking-widest uppercase mb-1">表示営業所</div>
-              <div className="text-2xl font-bold text-slate-900">{selectedBranch === 'all' ? '全営業所' : branches.find((branch) => branch.appId === selectedBranch)?.branchName || '営業所'}</div>
-            </div>
-            <select value={selectedBranch} onChange={(e) => setSelectedBranch(e.target.value)} className="w-full lg:w-[360px] bg-blue-50 border-2 border-blue-200 rounded-2xl px-5 py-4 font-extrabold text-lg text-slate-900 outline-none shadow-sm focus:border-blue-500">
-              <option value="all">全営業所</option>
-              {branches.map((branch) => <option key={branch.appId} value={branch.appId}>{branch.branchName}</option>)}
-            </select>
-          </div>
-        </Card>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-          <HeadOfficeMetric label="登録営業所" value={`${branches.length}拠点`} />
-          <HeadOfficeMetric label="レンタル新規 見込み" value={`${allSummary.rentalNew.forecastCnt}件`} sub={`実績 ${allSummary.rentalNew.doneCnt}件`} />
-          <HeadOfficeMetric label="特価ベッド 見込み" value={`${allSummary.bed.forecastCnt}台`} sub={`実績 ${allSummary.bed.doneCnt}台`} />
-          <HeadOfficeMetric label="販売見込み" value={`¥${yenK(totalSalesForecast)}千円`} sub="住改・特定福祉用具・その他" />
-          <HeadOfficeMetric label="受注残合計" value={`¥${yenK(allSummary.rentalBacklogTotalAmt)}千円`} />
-        </div>
-
-        {selectedBranchRow && (
-          <Card className="p-5 shadow-md border-blue-100 bg-white">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5">
-              <div>
-                <div className="text-xs font-extrabold text-blue-600 tracking-widest uppercase mb-1">Selected Branch</div>
-                <h2 className="text-2xl font-bold text-slate-900 leading-none">{selectedBranchRow.branchName}</h2>
-              </div>
-              <div className="text-sm font-bold text-slate-500">{formatMonth(currentMonth)}度 / 登録案件 {selectedBranchRow.orderCount}件</div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-              <div className="bg-slate-50 border border-slate-100 rounded-xl p-4"><div className="text-[11px] font-bold text-slate-500 mb-1">受注残</div><div className="text-xl font-bold text-slate-900">¥{yenK(selectedBranchRow.summary.rentalBacklogTotalAmt)}千円</div></div>
-              <div className="bg-blue-50 border border-blue-100 rounded-xl p-4"><div className="text-[11px] font-bold text-blue-600 mb-1">レンタル新規</div><div className="text-xl font-bold text-blue-700">{selectedBranchRow.summary.rentalNew.doneCnt}/{selectedBranchRow.summary.rentalNew.forecastCnt}件</div></div>
-              <div className="bg-rose-50 border border-rose-100 rounded-xl p-4"><div className="text-[11px] font-bold text-rose-600 mb-1">特価ベッド</div><div className="text-xl font-bold text-rose-700">{selectedBranchRow.summary.bed.doneCnt}/{selectedBranchRow.summary.bed.forecastCnt}台</div></div>
-              <div className="bg-slate-50 border border-slate-100 rounded-xl p-4"><div className="text-[11px] font-bold text-slate-500 mb-1">住宅改修</div><div className="text-base font-bold text-slate-900">{selectedBranchRow.summary.renovation.doneCnt}/{selectedBranchRow.summary.renovation.forecastCnt}件</div><div className="text-sm font-bold text-blue-600">¥{yenK(selectedBranchRow.summary.renovation.forecastAmt)}千円</div></div>
-              <div className="bg-slate-50 border border-slate-100 rounded-xl p-4"><div className="text-[11px] font-bold text-slate-500 mb-1">特定福祉用具</div><div className="text-base font-bold text-slate-900">{selectedBranchRow.summary.equipment.doneCnt}/{selectedBranchRow.summary.equipment.forecastCnt}件</div><div className="text-sm font-bold text-blue-600">¥{yenK(selectedBranchRow.summary.equipment.forecastAmt)}千円</div></div>
-              <div className="bg-slate-50 border border-slate-100 rounded-xl p-4"><div className="text-[11px] font-bold text-slate-500 mb-1">その他</div><div className="text-xl font-bold text-slate-900">¥{yenK(selectedBranchRow.summary.otherSales.forecastAmt)}千円</div></div>
-            </div>
-          </Card>
-        )}
-
-        <Card className="p-4 shadow-md print:hidden">
-          <button type="button" onClick={() => setShowRankings((open) => !open)} className="w-full flex items-center justify-between gap-3 text-left">
-            <div>
-              <div className="text-xs font-extrabold text-slate-500 tracking-widest uppercase mb-1">Ranking</div>
-              <div className="text-lg font-bold text-slate-900">上位ランキング</div>
-            </div>
-            <div className={`px-4 py-2 rounded-xl font-bold text-sm ${showRankings ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-700'}`}>{showRankings ? '閉じる' : '開く'}</div>
-          </button>
-          {showRankings && (
-            <div className="space-y-4 mt-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-100 rounded-xl p-3">
-                <RankingControlSelect label="期間" value={headRankingPeriod} onChange={setHeadRankingPeriod}>
-                  {RANKING_PERIOD_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </RankingControlSelect>
-                <RankingControlSelect label="営業員" value={headRankingStaffId} onChange={setHeadRankingStaffId}>
-                  <option value="all">全員</option>
-                  {headOfficeStaffOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </RankingControlSelect>
-              </div>
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                <HeadOfficeRankingList title="新規レンタル件数 上位" rows={rankingRows.rentalNewCount} valueLabel="依頼数" valueFormat={(row) => `${row.summary.rentalNew.forecastCnt}件`} />
-                <HeadOfficeRankingList title="新規レンタル金額合計 上位" rows={rankingRows.rentalNewAmount} valueLabel="新規のみ" valueFormat={(row) => `¥${yenK(row.summary.rentalNew.forecastAmt)}千円`} />
-                <HeadOfficeRankingList title="特価ベッド依頼数 上位" rows={rankingRows.bedCount} valueLabel="依頼数" valueFormat={(row) => `${row.summary.bed.forecastCnt}台`} />
-                <HeadOfficeRankingList title="特定福祉用具依頼数 上位" rows={rankingRows.equipmentCount} valueLabel="依頼数" valueFormat={(row) => `${row.summary.equipment.forecastCnt}件`} />
-                <HeadOfficeRankingList title="特定福祉用具金額合計 上位" rows={rankingRows.equipmentAmount} valueLabel="金額合計" valueFormat={(row) => `¥${yenK(row.summary.equipment.forecastAmt)}千円`} />
-                <HeadOfficeRankingList title="住宅改修依頼数 上位" rows={rankingRows.renovationCount} valueLabel="依頼数" valueFormat={(row) => `${row.summary.renovation.forecastCnt}件`} />
-                <HeadOfficeRankingList title="住宅改修金額合計 上位" rows={rankingRows.renovationAmount} valueLabel="金額合計" valueFormat={(row) => `¥${yenK(row.summary.renovation.forecastAmt)}千円`} />
-              </div>
-            </div>
-          )}
-        </Card>
-
-        <Card noPadding className="shadow-lg rounded-2xl">
-          <div className="bg-slate-800 text-white px-5 py-3 font-bold text-sm uppercase tracking-widest flex items-center gap-3"><PieChart size={18} />営業所別状況</div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1050px] table-fixed text-sm">
-              <thead className="bg-slate-50 text-slate-700">
-                <tr>
-                  <th className="px-4 py-3 text-left w-[160px]">営業所</th>
-                  <th className="px-4 py-3 text-center">受注残</th>
-                  <th className="px-4 py-3 text-center">レンタル新規</th>
-                  <th className="px-4 py-3 text-center">特価ベッド</th>
-                  <th className="px-4 py-3 text-center">住宅改修</th>
-                  <th className="px-4 py-3 text-center">特定福祉用具</th>
-                  <th className="px-4 py-3 text-center">その他</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {branchRows.map((row) => <tr key={row.appId} className="hover:bg-blue-50/20"><td className="px-4 py-3 font-bold text-slate-900">{row.branchName}</td><td className="px-4 py-3 text-center font-bold">¥{yenK(row.summary.rentalBacklogTotalAmt)}千円</td><td className="px-4 py-3 text-center font-bold">{row.summary.rentalNew.doneCnt}/{row.summary.rentalNew.forecastCnt}件</td><td className="px-4 py-3 text-center font-bold">{row.summary.bed.doneCnt}/{row.summary.bed.forecastCnt}台</td><td className="px-4 py-3 text-center font-bold">{row.summary.renovation.doneCnt}/{row.summary.renovation.forecastCnt}件<br /><span className="text-blue-600">¥{yenK(row.summary.renovation.forecastAmt)}千円</span></td><td className="px-4 py-3 text-center font-bold">{row.summary.equipment.doneCnt}/{row.summary.equipment.forecastCnt}件<br /><span className="text-blue-600">¥{yenK(row.summary.equipment.forecastAmt)}千円</span></td><td className="px-4 py-3 text-center font-bold">¥{yenK(row.summary.otherSales.forecastAmt)}千円</td></tr>)}
-                {!branchRows.length && <tr><td colSpan="7" className="px-4 py-8 text-center font-bold text-slate-500">営業所データはまだ登録されていません</td></tr>}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-
-        <Card noPadding className="shadow-lg rounded-2xl">
-          <div className="bg-blue-600 text-white px-5 py-3 font-bold text-sm uppercase tracking-widest flex items-center gap-3"><Users size={18} />個人別状況</div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1100px] table-fixed text-sm">
-              <thead className="bg-slate-50 text-slate-700">
-                <tr>
-                  <th className="px-4 py-3 text-left w-[150px]">営業所</th>
-                  <th className="px-4 py-3 text-left w-[120px]">担当</th>
-                  <th className="px-4 py-3 text-center">受注残</th>
-                  <th className="px-4 py-3 text-center">レンタル新規</th>
-                  <th className="px-4 py-3 text-center">特価ベッド</th>
-                  <th className="px-4 py-3 text-center">住宅改修</th>
-                  <th className="px-4 py-3 text-center">特定福祉用具</th>
-                  <th className="px-4 py-3 text-center">その他</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {staffRows.map((row) => <tr key={`${row.branchName}-${row.staffName}`} className="hover:bg-blue-50/20"><td className="px-4 py-3 font-bold text-slate-700">{row.branchName}</td><td className="px-4 py-3 font-bold text-slate-900">{row.staffName}</td><td className="px-4 py-3 text-center font-bold">¥{yenK(row.summary.rentalBacklogTotalAmt)}千円</td><td className="px-4 py-3 text-center font-bold">{row.summary.rentalNew.doneCnt}/{row.summary.rentalNew.forecastCnt}件</td><td className="px-4 py-3 text-center font-bold">{row.summary.bed.doneCnt}/{row.summary.bed.forecastCnt}台</td><td className="px-4 py-3 text-center font-bold">{row.summary.renovation.doneCnt}/{row.summary.renovation.forecastCnt}件<br /><span className="text-blue-600">¥{yenK(row.summary.renovation.forecastAmt)}千円</span></td><td className="px-4 py-3 text-center font-bold">{row.summary.equipment.doneCnt}/{row.summary.equipment.forecastCnt}件<br /><span className="text-blue-600">¥{yenK(row.summary.equipment.forecastAmt)}千円</span></td><td className="px-4 py-3 text-center font-bold">¥{yenK(row.summary.otherSales.forecastAmt)}千円</td></tr>)}
-                {!staffRows.length && <tr><td colSpan="8" className="px-4 py-8 text-center font-bold text-slate-500">個人データはまだ登録されていません</td></tr>}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      </main>
-    </div>
-  );
-};
-
-const App = () => {
-  const [branchSetting, setBranchSetting] = useState(null);
-  const [isChecking, setIsChecking] = useState(true);
-  useEffect(() => {
+    setState({ status: 'checking' });
     try {
-      const saved = localStorage.getItem('solar_silver_branch_setting');
-      if (saved) {
-        const setting = JSON.parse(saved);
-        if (setting?.accessKey) {
-          if (isStoredHeadOfficeSetting(setting)) {
-            const headOfficeSetting = createHeadOfficeSetting();
-            localStorage.setItem('solar_silver_branch_setting', JSON.stringify(headOfficeSetting));
-            setBranchSetting(headOfficeSetting);
-          } else {
-            const office = portalSessionOfficeName();
-            if (!office || office === setting.name) setBranchSetting(setting);
-          }
-        } else {
-          localStorage.removeItem('solar_silver_branch_setting');
-        }
+      const snap = await getDoc(doc(db, 'members', u.email));
+      const m = snap.exists() ? snap.data() : null;
+      if (m && m.appId && m.branchId) {
+        localStorage.removeItem('solar_silver_branch_setting'); // 前の版のアクセスコードの設定は使わない
+        setState({ status: 'ready', branchSetting: { id: String(m.branchId), name: String(m.branchName || `${m.branchId}営業所`), appId: String(m.appId) } });
+      } else {
+        setState({ status: 'notAllowed', email: u.email });
       }
     } catch (e) {
       console.error(e);
+      // ルールで読めない＝未登録（permission-denied）。それ以外は通信などの失敗
+      setState({ status: 'notAllowed', email: u.email, failed: String(e?.code || '') !== 'permission-denied' });
     }
-    setIsChecking(false);
-  }, []);
-  if (isChecking) return <LoadingScreen />;
-  if (!branchSetting) return <SetupScreen onComplete={setBranchSetting} />;
-  if (branchSetting.isHeadOffice) return <HeadOfficeApp />;
-  return <MainApp branchSetting={branchSetting} />;
+  }), []);
+  if (state.status === 'checking') return <LoadingScreen />;
+  if (state.status === 'signedOut') return <LoginScreen />;
+  if (state.status === 'notAllowed') return <NotAllowedScreen email={state.email} failed={state.failed} />;
+  return <MainApp branchSetting={state.branchSetting} />;
 };
 
 createRoot(document.getElementById('root')).render(<App />);

@@ -17,10 +17,11 @@ const FILES = [
 ];
 
 /**
+ * authUser：開いたときにログインしている人（Google）。googleUser：「Google でログイン」でログインする人。
  * lib：setup.sh の出力のフォルダの lib。seedFS：にせの Firestore の初めの中身（'artifacts/…/orders/id' → データ）。local：localStorage の初めの中身。
  * pageUrl と ctx を渡すと、ほかのアプリと同じサイト（localhost）に置いた index.html をその context で開く（同じ localStorage を使う。localhost への通信は通す）
  */
-export async function openProgress(browser, {lib, html, seedFS = {}, local = {}, viewport = {width: 1366, height: 900}, pageUrl = 'http://progress.test/index.html', ctx: given = null}) {
+export async function openProgress(browser, {lib, html, seedFS = {}, local = {}, authUser = null, googleUser = null, viewport = {width: 1366, height: 900}, pageUrl = 'http://progress.test/index.html', ctx: given = null}) {
   const ctx = given ?? (await browser.newContext({viewport, locale: 'ja-JP'}));
   const blocked = [];
   const tw = readFileSync(path.join(lib, 'tw.css'), 'utf8');
@@ -36,8 +37,10 @@ export async function openProgress(browser, {lib, html, seedFS = {}, local = {},
     return route.abort();
   });
   await ctx.addInitScript(
-    ({seedFS, local}) => {
+    ({seedFS, local, authUser, googleUser}) => {
       window.__fakeFS = seedFS;
+      window.__fakeAuthUser = authUser;
+      window.__fakeGoogleUser = googleUser;
       try {
         if (!sessionStorage.getItem('__seeded')) {
           for (const [k, v] of Object.entries(local)) localStorage.setItem(k, v);
@@ -45,7 +48,7 @@ export async function openProgress(browser, {lib, html, seedFS = {}, local = {},
         }
       } catch {}
     },
-    {seedFS, local},
+    {seedFS, local, authUser, googleUser},
   );
   const page = await ctx.newPage();
   const errors = [];
