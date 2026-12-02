@@ -6,7 +6,7 @@ rules_version = '2';
 // ・ログインは Google アカウントだけ（匿名は使わない）。
 // ・使えるのは、管理者が承認した人（members/<メールアドレス>）だけ。
 //   受注残・進捗管理：承認に書いた営業所（appId）のデータだけ。
-//   申請書・見積書作成の同期（taiyo-jutaku-…）：承認された人なら使える（中身は合言葉で暗号にしてから送っている）。
+//   申請書・見積書作成の同期（taiyo-jutaku-u-<アカウント>）：本人だけ（中身は各自の合言葉で暗号にしてから送っている）。
 // ・申請（accessRequests/<メールアドレス>）は、ログインした本人が自分の分だけ書ける。
 // ・承認・取り消し・営業所の登録は、管理者（admins/<メールアドレス>。管理画面で作る）だけ。
 service cloud.firestore {
@@ -68,8 +68,8 @@ service cloud.firestore {
       allow read, write: if appId.matches('solar-silver-.*') && appId != 'solar-silver-head-office' && canUseApp(appId);
       // 前の版の営業所の一覧（今までのデータを引き継ぐときに管理者が見る）。書けない
       allow read: if appId == 'solar-silver-head-office' && isAdmin();
-      // 申請書・見積書作成の同期（暗号化済み）：承認された人
-      allow read, write: if appId.matches('taiyo-jutaku-[0-9a-f]+') && isMember();
+      // 申請書・見積書作成の同期（暗号化済み）：承認された本人の置き場所（taiyo-jutaku-u-<アカウント>）だけ。ほかの人は読めない
+      allow read, write: if appId == 'taiyo-jutaku-u-' + request.auth.uid && isMember();
     }
 
     // ほかは誰も読み書きできない
