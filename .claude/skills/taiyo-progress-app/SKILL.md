@@ -48,9 +48,9 @@ node test/e2e-no-taiyo-link.mjs <準備のフォルダ> <画像を置くフォ�
 1. 作業のブランチで commit・push。`git fetch` で main とほかのセッションの push を見る。
 2. ユーザーが「公開して」と言ったら、main に fast-forward（`git checkout main && git merge --ff-only <ブランチ> && git push origin main`）。
 3. デプロイの確かめ：`gh run list --repo akamar08taiyo-bot/solar-silver-progress-app --limit 3 --json headSha,status,conclusion,name` で自分の head の「pages build and deployment」が completed／success。
-4. ポータルのタイルの使い方の文（`taiyo-portal/index.html` の `APPS` の `name:'受注残・進捗管理'`）を直すときはポータルも push（`taiyo-portal` スキル）。
+4. ポータルのタイルの使い方の文（`taiyo-portal/index.html` の `APPS` の `name:'受注残・進捗管理'`）を直すときはポータルも push（`taiyo-portal` スキル）。**ポータルの本番のブランチは `master`**（main ではない）。
 
-公開の状態：2026-12-02 の時点で main は d1552a5（taiyo-link はまだある版）。taiyo-link をなくした版はユーザーの「公開して」で main に出す。いまの状態は `git log origin/main` で確かめる。
+公開の状態（2026-12-02）：taiyo-link をなくした 82ad334 を main に公開（ユーザーの「ポータルも直して、公開する」）。ポータルのタイルの使い方の文（受注残・進捗管理と申請書・見積書作成の2つ）も同じ日に直して公開。いまの状態は `git log origin/main` で確かめる。
 
 ## 落とし穴
 
