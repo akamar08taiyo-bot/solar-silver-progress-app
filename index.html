@@ -74,7 +74,7 @@ import {
   ZoomOut
 } from 'lucide-react';
 import { initializeApp } from 'firebase/app';
-import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut, setPersistence, browserLocalPersistence } from 'firebase/auth';
 import { collection, deleteDoc, doc, getDoc, getFirestore, onSnapshot, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 
 let firebaseConfig = {
@@ -564,6 +564,20 @@ const BacklogTotalCard = ({ totalAmt, baseAmt = totalAmt, hospitalPlanAmt = 0, n
 // ログインは Google アカウント（Firebase Authentication）。どの営業所のデータを使えるかは、
 // 管理者が Firebase の管理画面で作る members/<メールアドレス>（{ branchId, branchName, appId }）で決まる。
 // データの読み書きは Firestore のルールで「members に登録された人が、自分の営業所の appId だけ」に限る（firestore.rules）。
+// 一度ログインしたら、この端末ではログアウトするまでログインしたまま（ブラウザを閉じても続く）
+setPersistence(auth, browserLocalPersistence).catch(() => {});
+// 2回目からすぐ開けるよう、最後に確かめた登録（営業所と appId）をこの端末に覚えておく。
+// データを読めるかはルールが決めるので、覚えた登録が古くても他の営業所のデータは読めない（裏で確かめ直す）
+const MEMBER_CACHE_KEY = 'solar_silver_member_cache';
+const readMemberCache = (email) => {
+  try {
+    const c = JSON.parse(localStorage.getItem(MEMBER_CACHE_KEY) || 'null');
+    return c && c.email === email && c.appId && c.branchId ? c : null;
+  } catch { return null; }
+};
+const writeMemberCache = (v) => { try { v ? localStorage.setItem(MEMBER_CACHE_KEY, JSON.stringify(v)) : localStorage.removeItem(MEMBER_CACHE_KEY); } catch {} };
+const toBranchSetting = (m) => ({ id: String(m.branchId), name: String(m.branchName || `${m.branchId}営業所`), appId: String(m.appId) });
+
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -1545,6 +1559,7 @@ const MainApp = ({ branchSetting }) => {
   const showError = useCallback((text) => showMessage(text, 'error'), [showMessage]);
   const handleLogout = useCallback(() => {
     if (!window.confirm('ログアウトしますか？次に使うときは、もう一度 Google でログインします。')) return;
+    writeMemberCache(null);
     signOut(auth).finally(() => window.location.reload());
   }, []);
 
@@ -3116,20 +3131,28 @@ const App = () => {
       await signOut(auth).catch(() => {});
       return;
     }
-    setState({ status: 'checking' });
+    localStorage.removeItem('solar_silver_branch_setting'); // 前の版のアクセスコードの設定は使わない
+    const cached = readMemberCache(u.email);
+    // 2回目から：覚えた登録ですぐ開き、登録の確認は裏で行う
+    setState(cached ? { status: 'ready', branchSetting: toBranchSetting(cached) } : { status: 'checking' });
     try {
       const snap = await getDoc(doc(db, 'members', u.email));
       const m = snap.exists() ? snap.data() : null;
       if (m && m.appId && m.branchId) {
-        localStorage.removeItem('solar_silver_branch_setting'); // 前の版のアクセスコードの設定は使わない
-        setState({ status: 'ready', branchSetting: { id: String(m.branchId), name: String(m.branchName || `${m.branchId}営業所`), appId: String(m.appId) } });
+        const next = { email: u.email, branchId: String(m.branchId), branchName: String(m.branchName || ''), appId: String(m.appId) };
+        writeMemberCache(next);
+        // 営業所が変わったときだけ画面を開き直す（同じなら何もしない）
+        if (!cached || cached.appId !== next.appId || cached.branchName !== next.branchName) setState({ status: 'ready', branchSetting: toBranchSetting(next) });
       } else {
+        writeMemberCache(null);
         setState({ status: 'notAllowed', email: u.email });
       }
     } catch (e) {
       console.error(e);
-      // ルールで読めない＝未登録（permission-denied）。それ以外は通信などの失敗
-      setState({ status: 'notAllowed', email: u.email, failed: String(e?.code || '') !== 'permission-denied' });
+      const denied = String(e?.code || '') === 'permission-denied';
+      // ルールで読めない＝登録がない。通信の失敗なら、覚えた登録があればそのまま使う
+      if (denied) { writeMemberCache(null); setState({ status: 'notAllowed', email: u.email }); }
+      else if (!cached) setState({ status: 'notAllowed', email: u.email, failed: true });
     }
   }), []);
   if (state.status === 'checking') return <LoadingScreen />;

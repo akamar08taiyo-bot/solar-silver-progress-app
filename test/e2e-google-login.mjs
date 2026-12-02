@@ -41,10 +41,31 @@ const browser = await chromium.launch();
   assert.ok(writes.some((w) => w.startsWith(`${APP}/loginHistory/`)), 'ログインの記録は自分の営業所に書く');
   assert.deepEqual(errors, []);
   log('登録した人は members の営業所（大分）のデータが開く・本社の一覧には書かない');
-  // 3. ログアウト → ログイン画面
+  // 2b. 開き直す → ログインの画面を出さずに、すぐ営業所の画面（この端末に覚えている）
+  await page.reload();
+  await page.getByText('大分営業所 合計・見込み').first().waitFor({timeout: 20000});
+  assert.equal(await page.getByRole('button', {name: 'Google でログイン'}).count(), 0);
+  log('2回目からは、開き直してもログインなしで営業所の画面が開く');
+  // 2c. 管理者が登録を消した → 覚えた登録で開いても、裏の確認で止まる
+  await page.evaluate(() => { delete window.__fakeFS['members/mihon@example.com']; });
+  await page.addInitScript(() => { window.__fakeFS && delete window.__fakeFS['members/mihon@example.com']; });
+  await page.reload();
+  await page.getByText('このアカウントはまだ使えません').waitFor({timeout: 20000});
+  assert.equal(await page.evaluate(() => localStorage.getItem('solar_silver_member_cache')), null);
+  log('登録を消された人は、覚えた登録があっても止まる');
+  await ctx.close();
+}
+{
+  const {ctx, page} = await openProgress(browser, {lib, html, seedFS: seed(), googleUser: member});
+  await page.getByRole('button', {name: 'Google でログイン'}).click();
+  await page.getByText('大分営業所 合計・見込み').first().waitFor({timeout: 20000});
+  // 3. ログアウト → ログイン画面・覚えた登録も消える
   await page.getByRole('button', {name: 'ログアウト'}).click();
   await page.getByRole('button', {name: 'Google でログイン'}).waitFor({timeout: 20000});
-  log('ログアウトでログイン画面に戻る');
+  assert.equal(await page.evaluate(() => localStorage.getItem('solar_silver_member_cache')), null);
+  await page.reload();
+  await page.getByRole('button', {name: 'Google でログイン'}).waitFor({timeout: 20000});
+  log('ログアウトでログイン画面に戻り、開き直してもログインが要る');
   await ctx.close();
 }
 // 4. 登録していない人 → 「まだ使えません」とメールアドレス。データは開かない

@@ -2,9 +2,18 @@
 // window.__fakeAuthUser：開いたときにログインしている人（なければ未ログイン）
 // window.__fakeGoogleUser：「Google でログイン」を押したときにログインする人
 const listeners = new Set();
-let current = window.__fakeAuthUser ?? null;
-const notify = () => { for (const cb of listeners) setTimeout(() => cb(current), 0); };
+// ログインはこの端末に覚える（開き直しても続く。本物の browserLocalPersistence のまね）
+const KEY = '__fakeAuthPersist';
+const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { return null; } })();
+let current = window.__fakeAuthUser ?? saved ?? null;
+const persist = () => { try { current ? localStorage.setItem(KEY, JSON.stringify(current)) : localStorage.removeItem(KEY); } catch {} };
+const notify = () => {
+  persist();
+  for (const cb of listeners) setTimeout(() => cb(current), 0);
+};
 export const getAuth = () => ({});
+export const browserLocalPersistence = 'local';
+export const setPersistence = async () => {};
 export const onAuthStateChanged = (_auth, cb) => {
   listeners.add(cb);
   setTimeout(() => cb(current), 0);
