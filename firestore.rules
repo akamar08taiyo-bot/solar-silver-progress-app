@@ -1,13 +1,14 @@
 rules_version = '2';
 
-// Firebase プロジェクト jyutyu-fc9f9 の Firestore のルール。
-// Firebase の管理画面 → Firestore Database → ルール に、このファイルの中身をそのまま貼って「公開」する。
+// Firebase プロジェクト jyutyu-fc9f9 の Firestore のルール（受注残・進捗管理と、申請書・見積書作成の同期の両方）。
+// Firebase の管理画面 → Firestore Database → ルール に、このファイルの中身をそのまま貼って「公開」する。手順は docs/ログインの設定.md。
 //
-// ・受注残・進捗管理：Google でログインした人のうち、members/<メールアドレス> に登録された人だけが、
-//   登録に書いた営業所（appId）のデータだけを読み書きできる。本社の一覧（solar-silver-head-office）は誰も使えない。
-// ・申請書・見積書作成（住宅改修・特定福祉用具）のクラウド同期 taiyo-jutaku-…：中身は端末で暗号化してから送っている。
-//   今はまだ Google ログインに対応していないので、ログイン（匿名を含む）していれば読み書きできるままにする。
-//   申請書アプリを Google ログインに対応させたら、下の「あとで」の行に切りかえる。
+// ・ログインは Google アカウントだけ（匿名は使わない）。
+// ・使えるのは、管理者が承認した人（members/<メールアドレス>）だけ。
+//   受注残・進捗管理：承認に書いた営業所（appId）のデータだけ。
+//   申請書・見積書作成の同期（taiyo-jutaku-…）：承認された人なら使える（中身は合言葉で暗号にしてから送っている）。
+// ・申請（accessRequests/<メールアドレス>）は、ログインした本人が自分の分だけ書ける。
+// ・承認・取り消し・営業所の登録は、管理者（admins/<メールアドレス>。管理画面で作る）だけ。
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -16,34 +17,59 @@ service cloud.firestore {
         && request.auth.token.firebase.sign_in_provider == 'google.com'
         && request.auth.token.email_verified == true;
     }
+    function me() {
+      return request.auth.token.email;
+    }
+    function isAdmin() {
+      return googleUser() && exists(/databases/$(database)/documents/admins/$(me()));
+    }
     function memberDoc() {
-      return /databases/$(database)/documents/members/$(request.auth.token.email);
+      return /databases/$(database)/documents/members/$(me());
     }
     function isMember() {
       return googleUser() && exists(memberDoc());
     }
-    // 1人が複数の営業所を使うときは、members の appIds（リスト）にも書ける
     function canUseApp(appId) {
-      return isMember() && (
-        get(memberDoc()).data.appId == appId
-        || (get(memberDoc()).data.get('appIds', []) is list && appId in get(memberDoc()).data.get('appIds', []))
-      );
+      return isMember() && get(memberDoc()).data.appId == appId;
     }
 
-    // 利用者の登録。自分の登録だけ読める。書くのは管理画面（管理者）だけ
-    match /members/{email} {
-      allow read: if googleUser() && request.auth.token.email == email;
+    // 管理者の印（管理画面で作る）。本人は自分の印があるかだけ読める
+    match /admins/{email} {
+      allow read: if googleUser() && me() == email;
       allow write: if false;
     }
 
-    // 受注残・進捗管理
-    match /artifacts/{appId}/public/data/{document=**} {
-      allow read, write: if appId.matches('solar-silver-.*') && appId != 'solar-silver-head-office' && canUseApp(appId);
+    // 承認された人。本人は自分の分を読める。書く（承認・取り消し）のは管理者だけ
+    match /members/{email} {
+      allow read: if googleUser() && (me() == email || isAdmin());
+      allow write: if isAdmin();
+    }
 
-      // 申請書・見積書作成のクラウド同期（暗号化済み）
-      allow read, write: if appId.matches('taiyo-jutaku-[0-9a-f]+') && request.auth != null;
-      // あとで（申請書アプリを Google ログインに対応させたら、上の1行をこれに置きかえる）
-      // allow read, write: if appId.matches('taiyo-jutaku-[0-9a-f]+') && isMember();
+    // 利用の申請。本人が自分の分だけ書ける（名前・営業所・時刻だけ）。管理者は読む・消す（承認・お断り）
+    match /accessRequests/{email} {
+      allow read: if googleUser() && (me() == email || isAdmin());
+      allow create, update: if googleUser() && me() == email
+        && request.resource.data.keys().hasOnly(['email', 'name', 'branchName', 'requestedAt'])
+        && request.resource.data.email == email
+        && request.resource.data.name is string && request.resource.data.name.size() <= 50
+        && request.resource.data.branchName is string && request.resource.data.branchName.size() <= 20
+        && request.resource.data.requestedAt is string && request.resource.data.requestedAt.size() <= 40;
+      allow delete: if isAdmin() || (googleUser() && me() == email);
+    }
+
+    // 営業所（データの置き場所 appId）。承認された人と管理者が読める。登録は管理者だけ
+    match /offices/{officeId} {
+      allow read: if isMember() || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /artifacts/{appId}/public/data/{document=**} {
+      // 受注残・進捗管理：自分の営業所のデータだけ
+      allow read, write: if appId.matches('solar-silver-.*') && appId != 'solar-silver-head-office' && canUseApp(appId);
+      // 前の版の営業所の一覧（今までのデータを引き継ぐときに管理者が見る）。書けない
+      allow read: if appId == 'solar-silver-head-office' && isAdmin();
+      // 申請書・見積書作成の同期（暗号化済み）：承認された人
+      allow read, write: if appId.matches('taiyo-jutaku-[0-9a-f]+') && isMember();
     }
 
     // ほかは誰も読み書きできない

@@ -30,6 +30,15 @@ description: 太陽シルバーサービスの業務アプリ「受注残・進�
   localStorage の `solar_silver_taiyo_link_ignored`・`solar_silver_taiyo_link_staff`、sessionStorage の `solar_silver_taiyo_link_later` も残っていてよい（読まない）。
 - `test/e2e-no-taiyo-link.mjs`：まとめがあってもお知らせが出ない・受注残に何も書かない・前に入れた行もそのまま・画面が動く（パソコンとスマホの幅）ことを確かめる。
 
+## ログイン（2026-12-02。作業用ブランチ claude/google-login、まだ公開していない）
+
+- アクセスコード・本社画面・匿名ログインをなくし、**Google ログイン＋管理者の承認**にした（ユーザーの指示。会社の Google アカウントはまだない）。
+- データ：`members/<メール>`（承認。branchId・branchName・appId）・`accessRequests/<メール>`（申請）・`admins/<メール>`（管理者の印。管理画面で作る）・`offices/<営業所コード>`（appId）。
+  appId（データの置き場所）は前の版と同じ。前の版の一覧 `artifacts/solar-silver-head-office/public/data/branches` から「今までのデータを使う」で引き継ぐ。
+- ルールは `firestore.rules`、管理者の手順は `docs/ログインの設定.md`。申請書・見積書作成の同期（`-` のブランチ claude/jutaku-google-login）も同じ承認で使う。
+- 2回目からはすぐ開く（`solar_silver_member_cache` に覚えて裏で確かめる。ログインは browserLocalPersistence）。
+- テスト：`test/e2e-google-login.mjs`（にせの Google ログイン・申請・承認）。setup.sh のあとに fake を変えたら `cp test/harness/fake-firebase-*.js <準備>/lib/`。
+
 ## テスト
 
 ```sh
