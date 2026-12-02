@@ -123,6 +123,8 @@ const browser = await chromium.launch();
   const m = await page.evaluate(() => window.__fakeFS['members/kanri@example.com']);
   assert.equal(m.appId, 'solar-silver-oita-test');
   assert.equal(await page.evaluate(() => window.__fakeFS['accessRequests/kanri@example.com']), undefined);
+  // 見積・提案書作成の Realtime Database にも承認を写す（キーは「.」を「,」に）
+  assert.deepEqual(await page.evaluate(() => window.__fakeRTDB['members/kanri@example,com']), {office: '大分', name: '見本 管理', email: 'kanri@example.com'});
   log('管理者は営業所を登録（今までのデータを引き継ぐ）して承認できる');
   await page.getByRole('button', {name: '閉じる'}).click();
   await page.getByText('大分営業所 合計・見込み').first().waitFor({timeout: 20000});

@@ -26,7 +26,8 @@
           "lucide-react": "https://esm.sh/lucide-react@0.468.0?external=react",
           "firebase/app": "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js",
           "firebase/auth": "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js",
-          "firebase/firestore": "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js"
+          "firebase/firestore": "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js",
+          "firebase/database": "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js"
         }
       }
     </script>
@@ -75,6 +76,7 @@ import {
 } from 'lucide-react';
 import { initializeApp } from 'firebase/app';
 import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut, setPersistence, browserLocalPersistence } from 'firebase/auth';
+import { getDatabase, ref as rtdbRef, set as rtdbSet, remove as rtdbRemove } from 'firebase/database';
 import { collection, deleteDoc, doc, getDoc, getFirestore, onSnapshot, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 
 let firebaseConfig = {
@@ -98,6 +100,13 @@ try {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
+// 見積・提案書作成が使う Realtime Database（同じ Firebase）。そのルールは Firestore を読めないので、承認（members）をここにも写す
+// （キーはメールアドレスの「.」を「,」に。見積・提案書作成の database.rules.json と同じ）
+const RTDB_URL = 'https://jyutyu-fc9f9-default-rtdb.asia-southeast1.firebasedatabase.app';
+let rtdb = null;
+try { rtdb = getDatabase(app, RTDB_URL); } catch (e) { console.warn('Realtime Database', e); }
+const rtdbEmailKey = (email) => String(email || '').split('.').join(',');
+const mirrorMember = (email, m) => (rtdb ? (m ? rtdbSet(rtdbRef(rtdb, `members/${rtdbEmailKey(email)}`), { office: m.branchId, name: m.name || '', email }) : rtdbRemove(rtdbRef(rtdb, `members/${rtdbEmailKey(email)}`))) : Promise.resolve());
 
 const RENTAL_CATEGORIES = ['レンタル新規', '既存追加', '特価ベッド'];
 const HOSPITAL_PLAN_CATEGORY = '入退院（予定）';
@@ -706,10 +715,15 @@ const AdminScreen = ({ adminEmail, onClose }) => {
     const b = writeBatch(db);
     b.set(doc(db, 'members', req.id), { email: req.id, name: req.name || '', branchId: o.id, branchName: o.branchName, appId: o.appId, approvedAt: nowIso(), approvedBy: adminEmail });
     b.delete(doc(db, 'accessRequests', req.id));
-    await b.commit().then(() => flash(`${req.name || req.id} さんを承認しました`), () => flash('承認できませんでした'));
+    await b.commit().then(async () => {
+      await mirrorMember(req.id, { branchId: o.id, name: req.name || '' }).catch(() => {});
+      flash(`${req.name || req.id} さんを承認しました`);
+    }, () => flash('承認できませんでした'));
   };
   const reject = async (req) => { if (window.confirm(`${req.name || req.id} さんの申請を断りますか？`)) await deleteDoc(doc(db, 'accessRequests', req.id)).catch(() => {}); };
-  const revoke = async (m) => { if (window.confirm(`${m.name || m.id} さんを使えないようにしますか？`)) await deleteDoc(doc(db, 'members', m.id)).then(() => flash('取り消しました'), () => flash('取り消せませんでした')); };
+  const revoke = async (m) => { if (window.confirm(`${m.name || m.id} さんを使えないようにしますか？`)) await deleteDoc(doc(db, 'members', m.id)).then(async () => { await mirrorMember(m.id, null).catch(() => {}); flash('取り消しました'); }, () => flash('取り消せませんでした')); };
+  // 開くたびに、承認の一覧を見積・提案書作成の Realtime Database にも写し直す（前に写せなかったものも合う）
+  useEffect(() => { members.forEach((m) => { if (m.branchId) mirrorMember(m.id, m).catch(() => {}); }); }, [members]);
   const addOffice = async () => {
     const name = newOffice.name;
     if (!name) return flash('営業所を選んでください');
