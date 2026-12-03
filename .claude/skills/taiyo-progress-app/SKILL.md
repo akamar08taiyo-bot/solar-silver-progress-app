@@ -64,7 +64,7 @@ node test/e2e-no-taiyo-link.mjs <準備のフォルダ> <画像を置くフォ�
 3. デプロイの確かめ：`gh run list --repo akamar08taiyo-bot/solar-silver-progress-app --limit 3 --json headSha,status,conclusion,name` で自分の head の「pages build and deployment」が completed／success。
 4. ポータルのタイルの使い方の文（`taiyo-portal/index.html` の `APPS` の `name:'受注残・進捗管理'`）を直すときはポータルも push（`taiyo-portal` スキル）。**ポータルの本番のブランチは `master`**（main ではない）。
 
-公開の状態（2026-12-03）：お知らせの「転記」・重複を除く 7efbe33 を main に公開（ユーザーの「公開して」）。ポータルのタイルの使い方の文も同じ日に直して公開（taiyo-portal e842039）。いまの状態は `git log origin/main` で確かめる。
+公開の状態（2026-12-03）：お知らせの「転記」・重複を除く 7efbe33、【実費】を別の1件にする 2e31b2a を main に公開（ユーザーの「公開して」）。ポータルのタイルの使い方の文も同じ日に直して公開（taiyo-portal 9f76cd4）。いまの状態は `git log origin/main` で確かめる。
 
 ## 落とし穴
 
