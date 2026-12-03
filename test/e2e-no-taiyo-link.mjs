@@ -1,6 +1,6 @@
 // 申請書・見積書作成（住宅改修・特定福祉用具）から「受注残に入れる」機能はなくした（ユーザーの指示「受注残にいれる機能はなくす」2026-12-02）。
 // 申請書・見積書作成がこの端末に案件のまとめ（taiyo-jutaku-sales-v1・taiyo-tokutei-sales-v1）を書いたままでも、
-// お知らせは出ず、受注残には何も書かず、画面はふつうに動くことをブラウザで確かめる（本番の Firebase にはつながない：にせの Firestore）。
+// 「受注残に入れる」のお知らせは出ず（入っていない売上のお知らせは出る）、受注残には何も書かず、画面はふつうに動くことをブラウザで確かめる（本番の Firebase にはつながない：にせの Firestore）。
 //   sh test/harness/setup.sh /tmp/progress-harness
 //   node test/e2e-no-taiyo-link.mjs /tmp/progress-harness <画像を置くフォルダ>
 // 架空の値だけ（見本 花子 など）。Playwright は PLAYWRIGHT（index.mjs の場所）か /opt/node-tools の既定の場所
@@ -46,6 +46,16 @@ for (const [name, viewport] of [['pc', {width: 1366, height: 900}], ['phone', {w
   assert.equal(await page.getByRole('region', {name: '申請書・見積書作成から届いた案件'}).count(), 0);
   assert.equal(await page.getByText('申請書・見積書作成から届いています').count(), 0);
   assert.equal(await page.getByRole('button', {name: /受注残に入れる/}).count(), 0);
+  // 受注残に入っていない売上のお知らせ（見るだけ。2026-12-03）：この月の 見本 二子（住宅改修）・見本 三子（特定福祉用具）。見本 花子は前に入れた行がある
+  const notice = page.getByRole('status', {name: '受注残に入っていない売上'});
+  await notice.waitFor({timeout: 5000});
+  const text = await notice.innerText();
+  assert.match(text, /見本 二子/);
+  assert.match(text, /見本 三子/);
+  assert.doesNotMatch(text, /見本 花子/);
+  await notice.screenshot({path: path.join(out, `missing-${name}.png`)});
+  await notice.getByRole('button', {name: '閉じる'}).click();
+  assert.equal(await notice.count(), 0);
   // 受注残は書きかえない（足さない・前に入れた行も直さない）
   const writes = await page.evaluate(() => (window.__fakeWrites || []).filter((w) => w.path.includes('/orders/')));
   assert.deepEqual(writes, []);
