@@ -16,7 +16,7 @@ description: 太陽シルバーサービスの業務アプリ「受注残・進�
 | コード | `index.html` の1ファイル（約3500行）。React 18・lucide-react・Firebase を CDN（esm.sh・gstatic）から import map で読み、`<script type="text/babel">` を Babel standalone（版を固定）でその場で変換して動かす。ビルドはない。Tailwind は CDN |
 | 説明書 | `manual.html`（印刷用の説明書。アプリの「使い方」の `Usage` からも開く）。機能を変えたら、`Usage` の文・`manual.html`・ポータルのタイルの使い方の文の3つを直す |
 | 本番 | **main ＝ 本番**（push すると GitHub Pages の「pages build and deployment」がすぐ配信）。作業は別のブランチ（2026-10 は `claude/taiyo-link-dedupe`）で、ユーザーの「公開して」で main に fast-forward して push |
-| テスト | `test/analytics.test.mjs`、ブラウザは `test/e2e-no-taiyo-link.mjs`（`test/harness/`） |
+| テスト | `test/analytics.test.mjs`、ブラウザは `test/e2e-no-taiyo-link.mjs`・`test/e2e-taiyo-transfer.mjs`（`test/harness/`） |
 
 ## なくした機能：申請書・見積書作成から受注残に入れる（taiyo-link）
 
@@ -30,13 +30,26 @@ description: 太陽シルバーサービスの業務アプリ「受注残・進�
   localStorage の `solar_silver_taiyo_link_ignored`・`solar_silver_taiyo_link_staff`、sessionStorage の `solar_silver_taiyo_link_later` も残っていてよい（読まない）。
 - `test/e2e-no-taiyo-link.mjs`：まとめがあってもお知らせが出ない・受注残に何も書かない・前に入れた行もそのまま・画面が動く（パソコンとスマホの幅）ことを確かめる。
 
+## 受注残に入っていない売上のお知らせと「転記」（taiyo-check。`index.html` の `// taiyo-check-begin`〜`// taiyo-check-end`）
+
+- 2026-12-03：ユーザーの指示「受注残に入っていない売上があれば、わかるようにする」→ 黄色のお知らせ `TaiyoMissingNotice`（全部のタブの上）。
+  同じ日に「居宅名や金額、名前を読み取り、そのまま転記できるようにしてください」「重複している分は、除く」→ 「転記」ボタンと重複の除外。
+- 読むのは申請書・見積書作成がこの端末に書いたまとめ（`readTaiyoSales`：customer・careOffice（居宅名）・staff・amount（税抜）・total（税込）・month・office）。
+- 重複を除く（`missingTaiyoSales`）：受注残に同じお客様（`taiyoCheckName`：NFKC・すき間・様／様邸・【実費】などの【】（）を除く）・同じ区分で、
+  同じ月の行（売上済も）／ほかの月のまだ売上済でない行（次月へ移行など）／ほかの月の売上済で同じ金額の行／`taiyoLinks`（転記した行）・`taiyoLink`（前の版）があれば出さない。
+  まとめの中は、同じお客様・区分・月・金額は1つだけ、金額がちがう分（【実費】など）は1件にまとめて金額を足す（`parts` に内わけ）。
+- 「転記」（`handleTaiyoTransfer`）：担当の名前を `taiyoStaffOf`（同じ名前 → 姓だけ同じ人が1人 → すき間のない名前は姓で始まる人が1人）で担当者に。
+  新規案件登録を開き、`NewEntryForm` の `prefill` でお客様名・居宅名・金額（税抜）・区分（包括・居宅は居宅名から）を入れる。受注残に書くのは「案件を登録」を押したときだけ（自動では入れない）。
+  登録した行には `taiyoLinks`（申請書・見積書作成のどの案件か）が残る。登録の前に受注残に同じお客様・区分・月の行があれば登録しない（`handleEntrySubmit`）。「転記をやめる」で消す。
+- テスト：`test/taiyoCheck.test.mjs`（単体）・`test/e2e-taiyo-transfer.mjs`（ブラウザ）。
+
 ## テスト
 
 ```sh
 cd /home/user/solar-silver-progress-app
 node --test "test/*.test.mjs"                     # 単体テスト（Node 22 では `node --test test/` の形は動かない。必ずこの形）
 sh test/harness/setup.sh <準備のフォルダ>          # 初めの1回：React・lucide-react・Babel を npm から入れて ESM にまとめ、Tailwind の CSS を作る
-node test/e2e-no-taiyo-link.mjs <準備のフォルダ> <画像を置くフォルダ>   # ブラウザのテスト（Playwright は PLAYWRIGHT か /opt/node-tools の既定の場所）
+node test/e2e-no-taiyo-link.mjs <準備のフォルダ> <画像を置くフォルダ>   # ブラウザのテスト（e2e-taiyo-transfer.mjs も同じ形）（Playwright は PLAYWRIGHT か /opt/node-tools の既定の場所）
 ```
 
 - ブラウザのテストは**本番の Firebase につながない**：`test/harness/open.mjs` が CDN と Firebase の URL を手元のもの・にせの Firestore（`fake-firebase-*.js`。`window.__fakeFS`・`window.__fakeWrites` にだけ書く）に差しかえ、localhost 以外の通信は止める（止めた URL は `blocked`）。
