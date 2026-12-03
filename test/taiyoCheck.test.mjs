@@ -39,7 +39,7 @@ test('申請書・見積書作成の売上のうち、その月に受注残に�
   assert.deepEqual(readTaiyoSales(store({}), '行橋営業所'), []);
 });
 
-test('重複している分は除く（受注残のほかの月の行・転記した行、まとめの中の同じ案件。【実費】の分は1つにまとめる）', () => {
+test('重複している分は除く（受注残のほかの月の行・転記した行、まとめの中の同じ案件）。【実費】の分は別の1件', () => {
   const s = store({
     'taiyo-jutaku-sales-v1': {v: 1, rows: [
       {id: 'a', customer: '見本 花子様邸', staff: '見本 太郎', careOffice: '見本居宅', month: '2026-12', amount: 181818, total: 200000},
@@ -50,6 +50,8 @@ test('重複している分は除く（受注残のほかの月の行・転記�
       {id: 'e', customer: '試験 三郎', month: '2026-12', amount: 40000, total: 44000}, // 受注残では前の月に売上済（同じ金額）
       {id: 'f', customer: '試験 四郎', month: '2026-12', amount: 60000, total: 66000}, // 前の月に売上済（ちがう金額）＝別の案件
       {id: 'g', customer: '試験 五郎', month: '2026-12', amount: 30000, total: 33000}, // 転記した行がある
+      {id: 'h', customer: '試験 六郎', month: '2026-12', amount: 10000, total: 11000},
+      {id: 'h2', customer: '試験 六郎様', month: '2026-12', amount: 5000, total: 5500}, // 同じお客様・区分・月で金額ちがい＝1つにまとめる
     ]},
   });
   const sales = readTaiyoSales(s, '行橋営業所');
@@ -60,17 +62,24 @@ test('重複している分は除く（受注残のほかの月の行・転記�
     {customerName: '別の名前', category: '住宅改修', targetMonth: '2026-12', status: '未売上', taiyoLinks: ['jutaku:g']},
   ];
   const missing = missingTaiyoSales(sales, orders, '2026-12');
+  // 【実費】の分は別の1件（ユーザーの指示「2件にわける」2026-12-03）
   assert.deepEqual(missing.map((r) => [r.customer, r.amount, r.total, r.keys]), [
-    ['見本 花子', 181818 + 135273, 348800, ['jutaku:a', 'jutaku:b']],
+    ['見本 花子', 181818, 200000, ['jutaku:a']],
+    ['見本 花子【実費】', 135273, 148800, ['jutaku:b']],
     ['例題 一郎', 50000, 55000, ['jutaku:c']],
     ['試験 四郎', 60000, 66000, ['jutaku:f']],
+    ['試験 六郎', 15000, 16500, ['jutaku:h', 'jutaku:h2']],
   ]);
   assert.equal(missing[0].careHome, '見本居宅');
-  assert.deepEqual(missing[0].parts.map((p) => p.total), [200000, 148800]);
-  assert.deepEqual(missing[1].parts, []);
-  // 受注残に 見本 花子（住宅改修・この月）が入ったら【実費】の分も入っているとみなす
-  assert.deepEqual(missingTaiyoSales(sales, [...orders, {customerName: '見本花子', category: '住宅改修', targetMonth: '2026-12', status: '未売上'}], '2026-12').map((r) => r.customer), ['例題 一郎', '試験 四郎']);
-  assert.equal(taiyoCheckName('見本 花子【実費】様邸'), taiyoCheckName('見本　花子'));
+  assert.equal(missing[1].careHome, '見本居宅');
+  assert.deepEqual(missing[0].parts, []);
+  assert.deepEqual(missing[4].parts.map((p) => p.total), [11000, 5500]);
+  // 受注残に 見本 花子（住宅改修・この月）が入っても【実費】の分は残る。【実費】の行が入れば消える
+  const withBase = [...orders, {customerName: '見本花子', category: '住宅改修', targetMonth: '2026-12', status: '未売上'}];
+  assert.deepEqual(missingTaiyoSales(sales, withBase, '2026-12').map((r) => r.customer), ['見本 花子【実費】', '例題 一郎', '試験 四郎', '試験 六郎']);
+  assert.deepEqual(missingTaiyoSales(sales, [...withBase, {customerName: '見本 花子【実費】', category: '住宅改修', targetMonth: '2026-12', status: '未売上'}], '2026-12').map((r) => r.customer), ['例題 一郎', '試験 四郎', '試験 六郎']);
+  assert.notEqual(taiyoCheckName('見本 花子【実費】様邸'), taiyoCheckName('見本　花子'));
+  assert.equal(taiyoCheckName('見本 花子【実費】様邸'), taiyoCheckName('見本花子【実費】'));
 });
 
 test('担当の名前から担当者を探す（同じ名前・姓だけの登録・すき間のない名前。見つからなければ選ぶ）', () => {

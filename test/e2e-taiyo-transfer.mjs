@@ -1,5 +1,5 @@
 // 受注残に入っていない売上のお知らせの「転記」（ユーザーの指示「居宅名や金額、名前を読み取り、そのまま転記できるようにしてください」「重複している分は、除く」2026-12-03）。
-// お知らせに居宅名・金額・担当が出て、重複は1つにまとまり、「転記」で新規案件登録に入り、「案件を登録」で受注残に1行だけ入る（入ったらお知らせから消える）ことをブラウザで確かめる。
+// お知らせに居宅名・金額・担当が出て、重複は除き（【実費】の分は別の1件）、「転記」で新規案件登録に入り、「案件を登録」で受注残に1行だけ入る（入ったらお知らせから消える）ことをブラウザで確かめる。
 // 本番の Firebase にはつながない（にせの Firestore）。
 //   sh test/harness/setup.sh /tmp/progress-harness
 //   node test/e2e-taiyo-transfer.mjs /tmp/progress-harness <画像を置くフォルダ>
@@ -47,23 +47,26 @@ for (const [name, viewport] of [['pc', {width: 1366, height: 900}], ['phone', {w
   const notice = page.getByRole('status', {name: '受注残に入っていない売上'});
   await notice.waitFor({timeout: 5000});
   let text = await notice.innerText();
-  // 居宅名・金額・担当が読める。重複は除く：見本 一郎は受注残にある、見本 二子は【実費】とまとめて1件、見本 三子は1つだけ
+  // 居宅名・金額・担当が読める。重複は除く：見本 一郎は受注残にある、見本 三子は1つだけ。
+  // 見本 二子と見本 二子【実費】は別の2件（ユーザーの指示「2件にわける」2026-12-03）
   assert.doesNotMatch(text, /見本 一郎/);
-  assert.equal((text.match(/見本 二子/g) || []).length, 3, text); // 名前と「まとめて1件」の内わけ2つ
-  assert.match(text, /見本 二子 税込200,000円＋見本 二子【実費】 税込148,800円/);
-  assert.match(text, /見本地域包括支援センター/);
-  assert.match(text, /税込 348,800円/);
-  assert.match(text, /まとめて1件/);
+  assert.equal((text.match(/見本 二子/g) || []).length, 2, text);
+  assert.equal((text.match(/見本 二子【実費】/g) || []).length, 1, text);
+  assert.doesNotMatch(text, /まとめて1件/);
+  assert.equal((text.match(/見本地域包括支援センター/g) || []).length, 2, text);
+  assert.match(text, /税込 200,000円/);
+  assert.match(text, /税込 148,800円/);
   assert.equal((text.match(/見本 三子/g) || []).length, 1, text);
   assert.match(text, /例題居宅/);
-  assert.match(text, /住宅改修\s*1件・税込 348,800円/);
+  assert.match(text, /住宅改修\s*2件・税込 348,800円/);
   assert.match(text, /特定福祉用具\s*1件・税込 30,800円/);
-  assert.equal(await notice.getByRole('button', {name: /を転記$/}).count(), 2);
+  assert.equal(await notice.getByRole('button', {name: /を転記$/}).count(), 3);
   await notice.screenshot({path: path.join(out, `transfer-notice-${name}.png`)});
   assert.deepEqual(await page.evaluate(() => (window.__fakeWrites || []).filter((w) => w.path.includes('/orders/'))), []); // 押すまで書かない
+  const orderWrites = () => page.evaluate(() => (window.__fakeWrites || []).filter((w) => w.path.includes('/orders/')));
 
   // 「転記」：新規案件登録に名前・居宅名・金額（税抜）・区分・担当が入る
-  await notice.getByRole('button', {name: '見本 二子を転記'}).click();
+  await notice.getByRole('button', {name: '見本 二子を転記', exact: true}).click();
   const banner = page.getByRole('status', {name: '転記の中身'});
   await banner.waitFor({timeout: 5000});
   assert.match(await banner.innerText(), /見本 二子（住宅改修）/);
@@ -71,20 +74,38 @@ for (const [name, viewport] of [['pc', {width: 1366, height: 900}], ['phone', {w
   await page.getByText('新規案件登録').first().waitFor();
   assert.equal(await page.getByPlaceholder('お名前').inputValue(), '見本 二子');
   assert.equal(await page.getByPlaceholder('居宅名など').inputValue(), '見本地域包括支援センター');
-  assert.equal(await page.getByPlaceholder('¥').inputValue(), String(181818 + 135273));
+  assert.equal(await page.getByPlaceholder('¥').inputValue(), '181818');
   const form = page.locator('form').filter({has: page.getByPlaceholder('お名前')});
   assert.equal(await form.locator('select').first().inputValue(), '1'); // 担当「見本 太郎」→ 担当者「見本」
   await page.screenshot({path: path.join(out, `transfer-form-${name}.png`)});
   await page.getByRole('button', {name: '案件を登録'}).click();
   await page.getByText('転記して登録しました').waitFor({timeout: 5000});
-  const writes = await page.evaluate(() => (window.__fakeWrites || []).filter((w) => w.path.includes('/orders/')));
+  let writes = await orderWrites();
   assert.equal(writes.length, 1);
-  const d = writes[0].data;
-  assert.deepEqual([d.customerName, d.careHomeName, d.category, d.source, d.amount, d.salespersonId, d.targetMonth, d.status], ['見本 二子', '見本地域包括支援センター', '住宅改修', '包括', 317091, 1, MONTH, '未売上']);
-  assert.deepEqual(d.taiyoLinks, ['jutaku:j2', 'jutaku:j3']);
+  let d = writes[0].data;
+  assert.deepEqual([d.customerName, d.careHomeName, d.category, d.source, d.amount, d.salespersonId, d.targetMonth, d.status], ['見本 二子', '見本地域包括支援センター', '住宅改修', '包括', 181818, 1, MONTH, '未売上']);
+  assert.deepEqual(d.taiyoLinks, ['jutaku:j2']);
   assert.ok(!Object.values(d).includes(undefined), JSON.stringify(d)); // 本物の Firestore は undefined を受けつけない
   await banner.waitFor({state: 'detached', timeout: 5000});
-  // 入ったのでお知らせから消える（重ねて転記できない）
+  // 入ったのでお知らせから消える（重ねて転記できない）。【実費】の分は残る
+  await page.waitForTimeout(300);
+  text = await notice.innerText();
+  assert.equal((text.match(/見本 二子/g) || []).length, 1, text);
+  assert.match(text, /見本 二子【実費】/);
+  assert.match(text, /住宅改修\s*1件・税込 148,800円/);
+
+  // 【実費】の分も転記できる（お客様名は【実費】つきのまま、金額はその分だけ）
+  await notice.getByRole('button', {name: '見本 二子【実費】を転記', exact: true}).click();
+  await banner.waitFor({timeout: 5000});
+  assert.equal(await page.getByPlaceholder('お名前').inputValue(), '見本 二子【実費】');
+  assert.equal(await page.getByPlaceholder('¥').inputValue(), '135273');
+  await page.getByRole('button', {name: '案件を登録'}).click();
+  await banner.waitFor({state: 'detached', timeout: 5000});
+  writes = await orderWrites();
+  assert.equal(writes.length, 2);
+  d = writes[1].data;
+  assert.deepEqual([d.customerName, d.careHomeName, d.category, d.amount, d.salespersonId], ['見本 二子【実費】', '見本地域包括支援センター', '住宅改修', 135273, 1]);
+  assert.deepEqual(d.taiyoLinks, ['jutaku:j3']);
   await page.waitForTimeout(300);
   text = await notice.innerText();
   assert.doesNotMatch(text, /見本 二子/);
@@ -100,18 +121,18 @@ for (const [name, viewport] of [['pc', {width: 1366, height: 900}], ['phone', {w
   await banner.getByRole('button', {name: '転記をやめる'}).click();
   await banner.waitFor({state: 'detached', timeout: 5000});
   assert.equal(await page.getByPlaceholder('お名前').inputValue(), '');
-  assert.equal((await page.evaluate(() => (window.__fakeWrites || []).filter((w) => w.path.includes('/orders/')))).length, 1);
+  assert.equal((await orderWrites()).length, 2);
 
   // ふつうの登録（転記でない）は今までどおり（taiyoLinks を持たない）
   await page.getByPlaceholder('お名前').fill('見本 四子');
   await page.getByPlaceholder('¥').fill('12000');
   await page.getByRole('button', {name: '案件を登録'}).click();
   await page.getByText('登録しました').first().waitFor({timeout: 5000});
-  const all = await page.evaluate(() => (window.__fakeWrites || []).filter((w) => w.path.includes('/orders/')));
-  assert.equal(all.length, 2);
-  assert.equal(all[1].data.customerName, '見本 四子');
-  assert.ok(!('taiyoLinks' in all[1].data));
-  assert.ok(!Object.values(all[1].data).includes(undefined), JSON.stringify(all[1].data));
+  const all = await orderWrites();
+  assert.equal(all.length, 3);
+  assert.equal(all[2].data.customerName, '見本 四子');
+  assert.ok(!('taiyoLinks' in all[2].data));
+  assert.ok(!Object.values(all[2].data).includes(undefined), JSON.stringify(all[2].data));
 
   if (name === 'phone') assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
   assert.deepEqual(errors, []);

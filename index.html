@@ -180,15 +180,17 @@ const isCompletedStatus = (status) => status === '確定済' || status === '売�
 // 受注残にない案件をお知らせに出す。自動では受注残に書かない（自動で入れる機能は 2026-12-02 にユーザーの指示でなくした）。
 // 転記（ユーザーの指示「居宅名や金額、名前を読み取り、そのまま転記できるようにしてください」「重複している分は、除く」2026-12-03）：
 // お知らせの「転記」で、新規案件登録にお客様名・居宅名（careOffice）・金額（税抜）・区分・担当を入れる。登録するのは「案件を登録」を押したとき。
-// 重複は除く：受注残にある案件（下の missingTaiyoSales）と、まとめの中で同じお客様・区分・月の案件（同じものは1つ、【実費】などの分は1つにまとめて金額を足す）
+// 重複は除く：受注残にある案件（下の missingTaiyoSales）と、まとめの中で同じお客様・区分・月の案件（同じものは1つ）。
+// 【実費】などの付いた分は別の1件（ユーザーの指示「2件にわける」2026-12-03。前は同じお客様として1件にまとめて金額を足していた）
 // test/taiyoCheck.test.mjs がこの間をそのまま読んで確かめる
 const TAIYO_CHECK_SOURCES = [
   { key: 'taiyo-jutaku-sales-v1', kind: 'jutaku', category: '住宅改修' },
   { key: 'taiyo-tokutei-sales-v1', kind: 'tokutei', category: '特定福祉用具販売' }
 ];
-// お客様名のくらべ：全角半角・すき間・「様」「様邸」のちがいは同じ。【実費】などの【】・（）の書き足しも除く（同じお客様）
-const taiyoCheckName = (value) => String(value || '').normalize('NFKC').replace(/【[^】]*】|\[[^\]]*\]|\([^)]*\)/g, '').replace(/[\s　]+/g, '').replace(/(様邸|様)$/, '');
-const taiyoDisplayName = (value) => String(value || '').normalize('NFKC').replace(/【[^】]*】|\[[^\]]*\]|\([^)]*\)/g, '').replace(/[\s　]+/g, ' ').trim().replace(/\s*(様邸|様)$/, '');
+// お客様名のくらべ：全角半角・すき間・「様」「様邸」のちがいは同じ。【実費】などの書き足しは残す（「見本 花子」と「見本 花子【実費】」は別の1件。2026-12-03）
+const taiyoCheckName = (value) => String(value || '').normalize('NFKC').replace(/[\s　]+/g, '').replace(/(様邸|様)$/, '');
+// 画面に出す・転記するお客様名：すき間をそろえ、終わりの「様」「様邸」を除く（【実費】は残す）
+const taiyoDisplayName = (value) => String(value || '').normalize('NFKC').replace(/[\s　]+/g, ' ').trim().replace(/\s*(様邸|様)$/, '');
 const readTaiyoSales = (storage, branchName) => {
   const out = [];
   const read = (key) => { try { return JSON.parse(storage.getItem(key) || 'null'); } catch { return null; } };
@@ -217,7 +219,8 @@ const readTaiyoSales = (storage, branchName) => {
 // その月の、受注残にない案件。重複は除く（ユーザーの指示「重複している分は、除く」2026-12-03）：
 // ・受注残にある：同じお客様・同じ区分・同じ月の行（売上済もふくむ）、ほかの月でもまだ売上済でない行（次月へ移行した行など）、ほかの月の売上済で同じ金額の行、
 //   転記した行（taiyoLinks）・前の版で入れた行（taiyoLink）
-// ・まとめの中：同じお客様・区分・月・金額は1つだけ。同じお客様・区分・月で金額がちがう分（【実費】など）は1つにまとめて金額を足す（parts に内わけ）
+// ・まとめの中：同じお客様・区分・月・金額は1つだけ。同じお客様（【実費】などの書き足しまで同じ）・区分・月で金額がちがう分は1つにまとめて金額を足す（parts に内わけ）。
+//   【実費】などの付いた分はお客様名がちがうので別の1件（ユーザーの指示「2件にわける」2026-12-03）
 const missingTaiyoSales = (sales, orders, month) => {
   const linked = new Set();
   const sameMonth = new Set();
