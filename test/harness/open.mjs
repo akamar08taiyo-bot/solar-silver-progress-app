@@ -12,6 +12,7 @@ const FILES = [
   [/^https:\/\/www\.gstatic\.com\/firebasejs\/[^/]+\/firebase-app\.js$/, 'fake-firebase-app.js'],
   [/^https:\/\/www\.gstatic\.com\/firebasejs\/[^/]+\/firebase-auth\.js$/, 'fake-firebase-auth.js'],
   [/^https:\/\/www\.gstatic\.com\/firebasejs\/[^/]+\/firebase-firestore\.js$/, 'fake-firebase-firestore.js'],
+  [/^https:\/\/www\.gstatic\.com\/firebasejs\/[^/]+\/firebase-database\.js$/, 'fake-firebase-database.js'],
   [/^https:\/\/unpkg\.com\/@babel\/standalone@/, 'babel.min.js'],
   [/^http:\/\/progress\.test\/lib\/react-all\.js$/, 'react-all.js'],
 ];

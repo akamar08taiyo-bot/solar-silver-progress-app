@@ -13,7 +13,15 @@ const {chromium} = await import(process.env.PLAYWRIGHT ?? '/opt/node-tools/node_
 const [harness = '/tmp/progress-harness', out = '/tmp/progress-e2e'] = process.argv.slice(2);
 mkdirSync(out, {recursive: true});
 const lib = path.join(harness, 'lib');
-const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+// LOGIN_TEST=1：Google ログインの版（login-test.html）を確かめる。ログインの画面（App）は通らず、行橋の登録（member）で MainApp を開く
+const LOGIN_TEST = process.env.LOGIN_TEST === '1';
+let html = readFileSync(new URL(LOGIN_TEST ? '../login-test.html' : '../index.html', import.meta.url), 'utf8');
+if (LOGIN_TEST) {
+  const root = "createRoot(document.getElementById('root')).render(<App />);";
+  assert.ok(html.includes(root));
+  html = html.replace('<head>', `<head><script>window.__fakeUser = {uid: 'g-test', email: 'mihon@example.com', isAnonymous: false};</script>`);
+  html = html.replace(root, "createRoot(document.getElementById('root')).render(<MainApp branchSetting={toBranchSetting({branchId: 'yukuhashi', branchName: '行橋営業所', appId: 'solar-silver-yukuhashi-test'})} />);");
+}
 const log = (s) => console.log(`• ${s}`);
 
 const now = new Date();

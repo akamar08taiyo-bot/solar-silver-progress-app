@@ -1,5 +1,6 @@
 const listeners = new Set();
-let current = null;
+// window.__fakeUser があれば、初めからその人でログインしている（login-test.html の確かめ用）
+let current = (typeof window !== 'undefined' && window.__fakeUser) || null;
 export const getAuth = () => ({});
 export const onAuthStateChanged = (_auth, cb) => {
   listeners.add(cb);
@@ -14,3 +15,9 @@ export const signInAnonymously = async () => {
 export const signInWithCustomToken = async () => {
   throw new Error('no custom token in tests');
 };
+// login-test.html（Google ログイン）が import するもの。テストでは使わない
+export class GoogleAuthProvider { setCustomParameters() {} }
+export const signInWithPopup = async () => { throw new Error('no Google login in tests'); };
+export const signOut = async () => {};
+export const setPersistence = async () => {};
+export const browserLocalPersistence = {};

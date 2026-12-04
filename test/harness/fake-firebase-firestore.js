@@ -25,6 +25,8 @@ const emit = () => {
     }
   }
 };
+// login-test.html（Google ログイン）が使う
+export const getDoc = async (ref) => snapOf(ref);
 export const onSnapshot = (ref, next) => {
   const s = {ref, next};
   subs.add(s);
