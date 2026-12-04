@@ -23,7 +23,7 @@ echo "export * from 'lucide-react';" > entry-lucide.js
 npx esbuild entry-lucide.js --bundle --format=esm --external:react --outfile="$OUT/lib/lucide-react.js" --log-level=warning
 cp node_modules/@babel/standalone/babel.min.js "$OUT/lib/"
 printf '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n' > tw-in.css
-printf "module.exports = {content: ['%s/index.html'], theme: {extend: {fontFamily: {sans: ['system-ui', 'sans-serif']}}}};\n" "$APP" > tw.config.cjs
+printf "module.exports = {content: ['%s/index.html', '%s/login-test.html'], theme: {extend: {fontFamily: {sans: ['system-ui', 'sans-serif']}}}};\n" "$APP" "$APP" > tw.config.cjs
 npx tailwindcss -c tw.config.cjs -i tw-in.css -o "$OUT/lib/tw.css" --minify 2>/dev/null
 cp "$HERE"/fake-firebase-*.js "$OUT/lib/"
 echo "ok: $OUT/lib"

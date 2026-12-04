@@ -182,6 +182,9 @@ const isCompletedStatus = (status) => status === '確定済' || status === '売�
 // お知らせの「転記」で、新規案件登録にお客様名・居宅名（careOffice）・金額（税抜）・区分・担当を入れる。登録するのは「案件を登録」を押したとき。
 // 重複は除く：受注残にある案件（下の missingTaiyoSales）と、まとめの中で同じお客様・区分・月の案件（同じものは1つ）。
 // 【実費】などの付いた分は別の1件（ユーザーの指示「2件にわける」2026-12-03。前は同じお客様として1件にまとめて金額を足していた）
+// ケアマネ名・一括転記（ユーザーの指示「申請書の居宅名やケアマネ名等を読み取って、一括で転記されるようにする。ケアマネ名が入っていない場合は、確認する」2026-12-04）：
+// まとめの careManager（申請書の理由書の作成者）を読み、受注残の行の careManagerName に入れる。お知らせの「まとめて転記」で確かめの画面を出し、
+// ケアマネ名がない案件は赤で出して入れられるようにする（空のままでも確かめれば登録できる）。担当が見つからない案件は担当者を選ぶ。
 // test/taiyoCheck.test.mjs がこの間をそのまま読んで確かめる
 const TAIYO_CHECK_SOURCES = [
   { key: 'taiyo-jutaku-sales-v1', kind: 'jutaku', category: '住宅改修' },
@@ -211,7 +214,7 @@ const readTaiyoSales = (storage, branchName) => {
       // 書いたアプリの営業所がこの画面の営業所とちがえば出さない（営業所がない古い形は、この端末の営業所とみなす）
       const office = typeof r.office === 'string' ? r.office.trim() : '';
       if (office && branchName && office !== branchName) continue;
-      out.push({ key: `${src.kind}:${r.id}`, kind: src.kind, category: src.category, customer, careHome: String(r.careOffice || '').trim(), staff: String(r.staff || '').trim(), amount, total: total || Math.round(amount * 1.1), month });
+      out.push({ key: `${src.kind}:${r.id}`, kind: src.kind, category: src.category, customer, careHome: String(r.careOffice || '').trim(), careManager: String(r.careManager || '').normalize('NFKC').replace(/[\s　]+/g, ' ').trim(), staff: String(r.staff || '').trim(), amount, total: total || Math.round(amount * 1.1), month });
     }
   }
   return out;
@@ -263,6 +266,7 @@ const missingTaiyoSales = (sales, orders, month) => {
       category: first.category,
       customer: taiyoDisplayName(first.customer) || first.customer,
       careHome: (rows.find((r) => r.careHome) || first).careHome,
+      careManager: (rows.find((r) => r.careManager) || first).careManager || '',
       staff: (rows.find((r) => r.staff) || first).staff,
       amount,
       total: rows.reduce((a, r) => a + r.total, 0),
@@ -816,17 +820,17 @@ const SetupScreen = ({ onComplete }) => {
 };
 
 const NewEntryForm = React.memo(({ salespersons, onSubmit, selectedStaffId, onStaffChange, prefill = null, onPrefillClear = () => {} }) => {
-  const [data, setData] = useState({ customerName: '', careHomeName: '', category: RENTAL_CATEGORIES[0], source: sources[0], amount: '', status: '未確定', isCarryOver: false, billingType: 'full', hospitalPlanDate: '' });
+  const [data, setData] = useState({ customerName: '', careHomeName: '', careManagerName: '', category: RENTAL_CATEGORIES[0], source: sources[0], amount: '', status: '未確定', isCarryOver: false, billingType: 'full', hospitalPlanDate: '' });
   const formTopRef = useRef(null);
   // 受注残に入っていない売上のお知らせの「転記」：お客様名・居宅名・金額（税抜）・区分を入れる（担当は MainApp が選ぶ）。taiyoLinks はどの案件か（登録した行に残す）
   useEffect(() => {
     if (!prefill) return;
-    setData((prev) => ({ ...prev, category: prefill.category, status: getStatusesByCategory(prefill.category)[0], source: prefill.source, customerName: prefill.customerName, careHomeName: prefill.careHomeName, amount: String(prefill.amount), isCarryOver: false, billingType: 'full', hospitalPlanDate: '', taiyoLinks: prefill.keys }));
+    setData((prev) => ({ ...prev, category: prefill.category, status: getStatusesByCategory(prefill.category)[0], source: prefill.source, customerName: prefill.customerName, careHomeName: prefill.careHomeName, careManagerName: prefill.careManagerName || '', amount: String(prefill.amount), isCarryOver: false, billingType: 'full', hospitalPlanDate: '', taiyoLinks: prefill.keys }));
     requestAnimationFrame(() => formTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }, [prefill?.seq]);
   const transferring = Boolean(prefill && data.taiyoLinks);
   const cancelTransfer = useCallback(() => {
-    setData((prev) => ({ ...prev, customerName: '', careHomeName: '', amount: '', isCarryOver: false, hospitalPlanDate: '', taiyoLinks: undefined }));
+    setData((prev) => ({ ...prev, customerName: '', careHomeName: '', careManagerName: '', amount: '', isCarryOver: false, hospitalPlanDate: '', taiyoLinks: undefined }));
     onPrefillClear();
   }, [onPrefillClear]);
   const [showOptionalCategories, setShowOptionalCategories] = useState(() => localStorage.getItem('solar_silver_optional_categories_open') === 'true');
@@ -840,7 +844,7 @@ const NewEntryForm = React.memo(({ salespersons, onSubmit, selectedStaffId, onSt
   const categoryButtonClass = useCallback((category) => `min-h-[74px] sm:min-h-[88px] flex items-center justify-center py-3 sm:py-4 px-1 rounded-xl font-bold text-[10px] sm:text-sm border-2 transition-all ${data.category === category ? 'bg-blue-500 border-blue-500 text-white shadow-lg scale-105' : 'bg-white border-slate-200 text-slate-700 hover:border-blue-400'}`, [data.category]);
   const handleCategorySelect = useCallback((category) => {
     const isOther = OTHER_SALES_CATS.includes(category);
-    setData((prev) => ({ ...prev, category, status: getStatusesByCategory(category)[0], source: isOther ? 'その他' : (prev.source === 'その他' ? sources[0] : prev.source), careHomeName: isOther ? '' : prev.careHomeName, taiyoLinks: category === prev.category ? prev.taiyoLinks : undefined }));
+    setData((prev) => ({ ...prev, category, status: getStatusesByCategory(category)[0], source: isOther ? 'その他' : (prev.source === 'その他' ? sources[0] : prev.source), careHomeName: isOther ? '' : prev.careHomeName, careManagerName: isOther ? '' : prev.careManagerName, taiyoLinks: category === prev.category ? prev.taiyoLinks : undefined }));
   }, []);
   const handleOptionalToggle = useCallback(() => {
     setShowOptionalCategories((open) => {
@@ -862,7 +866,7 @@ const NewEntryForm = React.memo(({ salespersons, onSubmit, selectedStaffId, onSt
     setSubmitting(true);
     try {
       await onSubmit(data);
-      setData((prev) => ({ ...prev, customerName: '', careHomeName: '', amount: '', isCarryOver: false, hospitalPlanDate: '', taiyoLinks: undefined }));
+      setData((prev) => ({ ...prev, customerName: '', careHomeName: '', careManagerName: '', amount: '', isCarryOver: false, hospitalPlanDate: '', taiyoLinks: undefined }));
     } catch {
       // エラー表示はonSubmit(handleEntrySubmit)側で行う。ここでは入力を保持するだけ。
     } finally {
@@ -879,6 +883,7 @@ const NewEntryForm = React.memo(({ salespersons, onSubmit, selectedStaffId, onSt
             <div className="text-sm font-bold text-blue-900 leading-relaxed">
               <div>申請書・見積書作成から転記しました：{prefill.customerName}（{prefill.category === '特定福祉用具販売' ? '特定福祉用具' : prefill.category}）。内容を確かめて「案件を登録」を押してください。</div>
               {!prefill.staffFound && <div className="text-rose-700">{prefill.staffName ? `担当「${prefill.staffName}」が担当者にいません。` : '担当が入っていません。'}担当者を選んでください。</div>}
+              {!String(data.careManagerName || '').trim() && <div className="text-rose-700">ケアマネ名が申請書に入っていません。確かめて「ケアマネ名」に入れてください（わからなければ空のままでも登録できます）。</div>}
             </div>
             <button type="button" onClick={cancelTransfer} className="shrink-0 rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-sm font-bold text-blue-800 hover:bg-blue-100">転記をやめる</button>
           </div>
@@ -934,6 +939,7 @@ const NewEntryForm = React.memo(({ salespersons, onSubmit, selectedStaffId, onSt
           {isHospitalPlanCategory && <Field label="入院退院日"><input type="date" value={data.hospitalPlanDate || ''} onChange={(e) => setData({ ...data, hospitalPlanDate: e.target.value })} className="field-input text-base" /></Field>}
           {!isOtherSalesCategory && <Field label="区分"><select value={data.source} onChange={(e) => setData({ ...data, source: e.target.value })} className="field-input text-base">{sources.map((s) => <option key={s}>{s}</option>)}</select></Field>}
           {!isOtherSalesCategory && <Field label="事業所名"><input value={data.careHomeName} onChange={(e) => setData({ ...data, careHomeName: e.target.value })} placeholder="居宅名など" className="field-input text-base" {...JAPANESE_TEXT_INPUT_PROPS} /></Field>}
+          {!isOtherSalesCategory && <Field label="ケアマネ名"><input value={data.careManagerName || ''} onChange={(e) => setData({ ...data, careManagerName: e.target.value })} placeholder="ケアマネジャーの名前" className={`field-input text-base ${transferring && !String(data.careManagerName || '').trim() ? 'ring-2 ring-rose-400' : ''}`} {...JAPANESE_TEXT_INPUT_PROPS} /></Field>}
         </div>
         <div className="flex flex-col sm:flex-row justify-between items-center gap-6 pt-6 border-t-2 border-slate-100">
           {isHospitalPlanCategory ? <span /> : <label className="flex items-center gap-3 cursor-pointer"><input type="checkbox" checked={data.isCarryOver} onChange={(e) => setData({ ...data, isCarryOver: e.target.checked })} className="w-6 h-6 rounded border-slate-200 text-blue-500 shadow-sm" /><span className="font-bold text-slate-700">翌月繰越として登録</span></label>}
@@ -982,7 +988,7 @@ const OrderRow = React.memo(({ order, onUpdate, onDelete, salespersons = [] }) =
           <AutoSaveInput value={order.customerName} saveId={order.id} saveField="customerName" onSave={onUpdate} placeholder={isOtherSalesCategory ? '施設・病院名' : '利用者名'} className="w-full bg-transparent border-none outline-none font-bold text-sm text-slate-800 px-1 py-0.5 focus:bg-white focus:rounded min-w-0" />
         </div>
       </td>
-      <td className="py-1 px-2 w-[17%]">{isOtherSalesCategory ? <span className="block text-xs text-slate-400 font-bold px-1 py-0.5">対象外</span> : <AutoSaveInput value={order.careHomeName} saveId={order.id} saveField="careHomeName" placeholder="事業所名" onSave={onUpdate} className="w-full bg-transparent border-none outline-none text-xs text-slate-600 font-bold px-1 py-0.5 focus:bg-white focus:rounded" />}</td>
+      <td className="py-1 px-2 w-[17%]">{isOtherSalesCategory ? <span className="block text-xs text-slate-400 font-bold px-1 py-0.5">対象外</span> : <><AutoSaveInput value={order.careHomeName} saveId={order.id} saveField="careHomeName" placeholder="事業所名" onSave={onUpdate} className="w-full bg-transparent border-none outline-none text-xs text-slate-600 font-bold px-1 py-0.5 focus:bg-white focus:rounded" />{order.careManagerName ? <span className="block text-[11px] text-slate-500 px-1" title="ケアマネ名">ケアマネ {order.careManagerName}</span> : null}</>}</td>
       <td className="py-1 px-2 w-[12%] text-center">
         {isHospitalPlanCategory && (
           <div className="flex flex-col items-center gap-1">
@@ -1718,7 +1724,7 @@ const PDFTemplate = React.forwardRef(({ branchName, currentMonth, branchSummary,
 
 // 受注残に入っていない売上のお知らせ（申請書・見積書作成の売上見込み）。重複は除いてある（missingTaiyoSales）。
 // 「転記」で新規案件登録にお客様名・居宅名・金額（税抜）・区分・担当を入れる（受注残に書くのは「案件を登録」を押したとき）
-const TaiyoMissingNotice = ({ rows, month, onClose, onTransfer }) => {
+const TaiyoMissingNotice = ({ rows, month, onClose, onTransfer, onBulk = null }) => {
   const jutaku = rows.filter((r) => r.kind === 'jutaku');
   const tokutei = rows.filter((r) => r.kind === 'tokutei');
   const yen = (n) => Number(n || 0).toLocaleString('ja-JP');
@@ -1726,7 +1732,7 @@ const TaiyoMissingNotice = ({ rows, month, onClose, onTransfer }) => {
   const item = (r) => (
     <li key={r.key} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg bg-white px-3 py-2 text-sm shadow-sm">
       <div className="min-w-0">
-        <div className="font-bold text-slate-800 break-words">{r.customer}<span className="ml-2 text-xs font-bold text-slate-600">{r.careHome || '居宅名なし'}</span>{r.staff && <span className="ml-2 text-xs font-normal text-slate-500">担当 {r.staff}</span>}</div>
+        <div className="font-bold text-slate-800 break-words">{r.customer}<span className="ml-2 text-xs font-bold text-slate-600">{r.careHome || '居宅名なし'}</span>{r.careManager ? <span className="ml-1 text-xs font-bold text-slate-600">ケアマネ {r.careManager}</span> : <span className="ml-1 text-xs font-bold text-rose-600">ケアマネ名なし</span>}{r.staff && <span className="ml-2 text-xs font-normal text-slate-500">担当 {r.staff}</span>}</div>
         {r.parts.length > 0 && <div className="text-xs text-slate-500">まとめて1件：{r.parts.map((p) => `${String(p.customer).replace(/\s*(様邸|様)$/, '')} 税込${yen(p.total)}円`).join('＋')}</div>}
       </div>
       <div className="ml-auto flex items-center gap-2">
@@ -1743,16 +1749,95 @@ const TaiyoMissingNotice = ({ rows, month, onClose, onTransfer }) => {
   );
   return (
     <section role="status" aria-label="受注残に入っていない売上" className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 space-y-3 print:hidden">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div>
           <div className="text-lg font-bold text-amber-900">⚠ 受注残に入っていない売上があります（{Number(y)}年{Number(m)}月）</div>
-          <div className="text-sm text-amber-900">申請書・見積書作成の売上見込みにあって、この受注残にまだない案件です（受注残にある分・重複している分は除いています）。「転記」を押すと、新規案件登録にお客様名・居宅名・金額（税抜）・担当が入ります。確かめて「案件を登録」を押してください。</div>
+          <div className="text-sm text-amber-900">申請書・見積書作成の売上見込みにあって、この受注残にまだない案件です（受注残にある分・重複している分は除いています）。「転記」を押すと、新規案件登録にお客様名・居宅名・ケアマネ名・金額（税抜）・担当が入ります。確かめて「案件を登録」を押してください。「まとめて転記」は、確かめの画面で全部の案件をまとめて受注残に登録します。</div>
         </div>
-        <button onClick={onClose} className="shrink-0 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm font-bold text-amber-900 hover:bg-amber-100">閉じる</button>
+        <div className="flex shrink-0 flex-wrap justify-end gap-2">
+          {onBulk && <button type="button" onClick={onBulk} className="rounded-lg border-2 border-blue-700 bg-blue-600 px-4 py-2 text-base font-bold text-white shadow hover:bg-blue-700">まとめて転記（{rows.length}件）</button>}
+          <button onClick={onClose} className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm font-bold text-amber-900 hover:bg-amber-100">閉じる</button>
+        </div>
       </div>
       {group('住宅改修', jutaku, 'bg-orange-500')}
       {group('特定福祉用具', tokutei, 'bg-sky-600')}
     </section>
+  );
+};
+// 「まとめて転記」の確かめの画面（ユーザーの指示「一括で転記されるようにする。ケアマネ名が入っていない場合は、確認する」2026-12-04）。
+// 全部の案件を表で出し、ケアマネ名がない案件は赤で出して入れられる。担当が見つからない案件は担当者を選ぶ。チェックを外した案件は登録しない。
+// ケアマネ名がない案件が残っているときは、登録の前にもう一度確かめる（「ケアマネ名がないまま登録しますか？」）
+const TaiyoBulkDialog = ({ rows, salespersons, defaultStaffId, onClose, onSubmit }) => {
+  const [items, setItems] = useState(() => rows.map((r) => {
+    const staff = taiyoStaffOf(r.staff, salespersons);
+    return { key: r.key, keys: r.keys, on: true, customerName: r.customer, careHomeName: r.careHome || '', careManagerName: r.careManager || '', category: r.category, amount: r.amount, staffName: r.staff, staffFound: Boolean(staff), salespersonId: staff ? Number(staff.id) : Number(defaultStaffId || salespersons[0]?.id || 0) };
+  }));
+  const [busy, setBusy] = useState(false);
+  const [confirmEmpty, setConfirmEmpty] = useState(false);
+  const set = (key, patch) => setItems((list) => list.map((it) => (it.key === key ? { ...it, ...patch } : it)));
+  const chosen = items.filter((it) => it.on);
+  const noCm = chosen.filter((it) => !it.careManagerName.trim());
+  const noStaff = chosen.filter((it) => !it.salespersonId);
+  const yen = (n) => Number(n || 0).toLocaleString('ja-JP');
+  const submit = async (force = false) => {
+    if (!chosen.length || noStaff.length || busy) return;
+    if (noCm.length && !force) { setConfirmEmpty(true); return; }
+    setBusy(true);
+    try { await onSubmit(chosen.map((it) => ({ ...it, customerName: it.customerName.trim(), careHomeName: it.careHomeName.trim(), careManagerName: it.careManagerName.trim() }))); } finally { setBusy(false); setConfirmEmpty(false); }
+  };
+  const input = 'w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm';
+  return (
+    <div className="fixed inset-0 z-[80] flex items-start justify-center overflow-y-auto bg-slate-900/50 p-2 sm:p-6 print:hidden" role="dialog" aria-modal="true" aria-label="まとめて転記">
+      <div className="w-full max-w-5xl rounded-2xl bg-white p-4 sm:p-6 shadow-2xl space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-xl font-bold text-slate-900">まとめて受注残に転記する</div>
+            <div className="text-sm text-slate-600">申請書の居宅名・ケアマネ名・金額（税抜）・担当を読み取りました。確かめて「登録する」を押してください。チェックを外した案件は登録しません。</div>
+          </div>
+          <button type="button" onClick={onClose} className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-bold text-slate-700 hover:bg-slate-100">やめる</button>
+        </div>
+        {noCm.length > 0 && <div role="alert" className="rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-2 text-sm font-bold text-rose-800">ケアマネ名が入っていない案件が{noCm.length}件あります（赤い欄）。申請書を確かめて入れてください。</div>}
+        {noStaff.length > 0 && <div className="rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-2 text-sm font-bold text-rose-800">担当者を選んでください（{noStaff.length}件）。</div>}
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[760px] text-sm">
+            <thead><tr className="bg-slate-100 text-left text-xs text-slate-600"><th className="p-2 whitespace-nowrap">登録</th><th className="p-2">区分</th><th className="p-2">お客様名</th><th className="p-2">居宅名</th><th className="p-2">ケアマネ名</th><th className="p-2">担当者</th><th className="p-2 text-right">金額（税抜）</th></tr></thead>
+            <tbody>
+              {items.map((it) => (
+                <tr key={it.key} className={`border-t border-slate-100 ${it.on ? '' : 'opacity-40'}`}>
+                  <td className="p-2"><input type="checkbox" checked={it.on} onChange={(e) => set(it.key, { on: e.target.checked })} aria-label={`${it.customerName}を登録する`} className="h-5 w-5" /></td>
+                  <td className="p-2 whitespace-nowrap text-xs font-bold">{it.category === '特定福祉用具販売' ? '特定福祉用具' : it.category}</td>
+                  <td className="p-2 font-bold whitespace-nowrap">{it.customerName}</td>
+                  <td className="p-2"><input value={it.careHomeName} onChange={(e) => set(it.key, { careHomeName: e.target.value })} placeholder="居宅名" aria-label={`${it.customerName}の居宅名`} className={input} /></td>
+                  <td className="p-2"><input value={it.careManagerName} onChange={(e) => set(it.key, { careManagerName: e.target.value })} placeholder="未入力（確かめる）" aria-label={`${it.customerName}のケアマネ名`} className={`${input} ${it.on && !it.careManagerName.trim() ? 'border-rose-400 bg-rose-50 ring-2 ring-rose-300' : ''}`} /></td>
+                  <td className="p-2">
+                    <select value={it.salespersonId || ''} onChange={(e) => set(it.key, { salespersonId: Number(e.target.value) })} aria-label={`${it.customerName}の担当者`} className={`${input} ${!it.staffFound ? 'border-amber-400' : ''}`}>
+                      {!it.salespersonId && <option value="">選ぶ</option>}
+                      {salespersons.map((sp) => <option key={sp.id} value={sp.id}>{sp.name}</option>)}
+                    </select>
+                    {!it.staffFound && <div className="text-[11px] text-amber-700">{it.staffName ? `「${it.staffName}」が担当者にいません` : '担当が入っていません'}</div>}
+                  </td>
+                  <td className="p-2 text-right tabular-nums whitespace-nowrap">{yen(it.amount)}円</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {confirmEmpty ? (
+          <div role="alertdialog" aria-label="ケアマネ名の確かめ" className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 space-y-3">
+            <div className="font-bold text-amber-900">ケアマネ名が入っていない案件が{noCm.length}件あります：{noCm.map((it) => it.customerName).join('、')}。ケアマネ名がないまま登録しますか？</div>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={() => setConfirmEmpty(false)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 font-bold text-slate-700">戻って入れる</button>
+              <button type="button" disabled={busy} onClick={() => submit(true)} className="rounded-lg bg-amber-600 px-4 py-2 font-bold text-white disabled:opacity-60">ケアマネ名なしで登録する</button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            <span className="text-sm font-bold text-slate-600">{chosen.length}件・税抜 {yen(chosen.reduce((a, it) => a + (Number(it.amount) || 0), 0))}円</span>
+            <button type="button" disabled={!chosen.length || noStaff.length > 0 || busy} onClick={() => submit(false)} className="rounded-xl bg-blue-600 px-8 py-3 text-lg font-bold text-white shadow-lg hover:bg-blue-700 disabled:opacity-50">{busy ? '登録中…' : `${chosen.length}件を受注残に登録する`}</button>
+          </div>
+        )}
+      </div>
+    </div>
   );
 };
 const MainApp = ({ branchSetting }) => {
@@ -2100,10 +2185,40 @@ const MainApp = ({ branchSetting }) => {
   const handleTaiyoTransfer = useCallback((row) => {
     const staff = taiyoStaffOf(row.staff, salespersons);
     if (staff) setEntryStaffId(Number(staff.id));
-    setEntryPrefill({ seq: Date.now(), keys: row.keys, customerName: row.customer, careHomeName: row.careHome, category: row.category, source: inferSourceFromCareHomeName(row.careHome), amount: row.amount, staffName: row.staff, staffFound: Boolean(staff) });
+    setEntryPrefill({ seq: Date.now(), keys: row.keys, customerName: row.customer, careHomeName: row.careHome, careManagerName: row.careManager || '', category: row.category, source: inferSourceFromCareHomeName(row.careHome), amount: row.amount, staffName: row.staff, staffFound: Boolean(staff) });
     setActiveTab('new_entry');
   }, [salespersons]);
   const clearEntryPrefill = useCallback(() => setEntryPrefill(null), []);
+  // お知らせの「まとめて転記」：確かめの画面（TaiyoBulkDialog）で確かめた案件を、まとめて受注残に登録する（重複は除く）
+  const [taiyoBulkOpen, setTaiyoBulkOpen] = useState(false);
+  const handleTaiyoBulk = useCallback(async (items) => {
+    const dupOf = (it) => {
+      const name = taiyoCheckName(it.customerName);
+      return orders.some((o) => o && ((typeof o.taiyoLink === 'string' && it.keys.includes(o.taiyoLink)) || (Array.isArray(o.taiyoLinks) && o.taiyoLinks.some((k) => it.keys.includes(k))) || (name && taiyoCheckName(o.customerName) === name && o.category === it.category && o.targetMonth === currentMonth)));
+    };
+    const list = items.filter((it) => !dupOf(it));
+    if (!list.length) { showError('どれも受注残にすでにあります。重複になるので登録しません。'); return false; }
+    const batch = writeBatch(db);
+    const base = Date.now();
+    const at = new Date().toISOString();
+    list.forEach((it, i) => {
+      batch.set(doc(db, ...basePath, 'orders', `order_${base + i}`), {
+        customerName: it.customerName, careHomeName: it.careHomeName, careManagerName: it.careManagerName, category: it.category, source: inferSourceFromCareHomeName(it.careHomeName),
+        amount: Number(it.amount) || 0, status: getStatusesByCategory(it.category)[0], billingType: 'full', taiyoLinks: it.keys,
+        isCarryOver: false, hospitalPlanDayType: null, hospitalPlanAmountMode: null, hospitalPlanDate: null, isHospitalPlanReflected: null,
+        completionDocumentSubmittedDate: APPLICATION_MARK_CATEGORIES.includes(it.category) ? '' : null, isApplying: false, isMoveToPrevious: false,
+        targetMonth: currentMonth, salespersonId: Number(it.salespersonId), createdAt: at
+      });
+    });
+    try {
+      await batch.commit();
+    } catch (e) {
+      showError('登録に失敗しました。通信状況をご確認のうえ、もう一度お試しください。');
+      return false;
+    }
+    showMessage(`${list.length}件を受注残に転記しました${items.length > list.length ? `（${items.length - list.length}件は受注残にあるので除きました）` : ''}`);
+    return true;
+  }, [basePath, currentMonth, orders, showMessage, showError]);
 
   const handleAddListRow = useCallback(async (category = RENTAL_CATEGORIES[0]) => {
     const targetStaffId = listStaffId === 'all' ? (salespersons[0]?.id || entryStaffId) : listStaffId;
@@ -2632,7 +2747,8 @@ const MainApp = ({ branchSetting }) => {
         </div>
       </nav>
       <main className="max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
-        {!isLoading && !taiyoMissingClosed && taiyoMissing.length > 0 && <TaiyoMissingNotice rows={taiyoMissing} month={currentMonth} onClose={() => setTaiyoMissingClosed(true)} onTransfer={handleTaiyoTransfer} />}
+        {!isLoading && !taiyoMissingClosed && taiyoMissing.length > 0 && <TaiyoMissingNotice rows={taiyoMissing} month={currentMonth} onClose={() => setTaiyoMissingClosed(true)} onTransfer={handleTaiyoTransfer} onBulk={() => setTaiyoBulkOpen(true)} />}
+        {taiyoBulkOpen && taiyoMissing.length > 0 && <TaiyoBulkDialog rows={taiyoMissing} salespersons={salespersons} defaultStaffId={entryStaffId} onClose={() => setTaiyoBulkOpen(false)} onSubmit={async (items) => { if (await handleTaiyoBulk(items)) setTaiyoBulkOpen(false); }} />}
         {activeTab === 'new_entry' && <section className="space-y-6"><SectionHeader icon={Plus} title="新規案件登録" subtitle="New Entry" /><NewEntryForm salespersons={salespersons} onSubmit={handleEntrySubmit} selectedStaffId={entryStaffId} onStaffChange={setEntryStaffId} prefill={entryPrefill} onPrefillClear={clearEntryPrefill} /><div className="space-y-4 pt-6"><h3 className="text-xl font-bold text-slate-800 flex items-center gap-2 px-2"><div className="w-2.5 h-6 bg-blue-400 rounded-full" />本日の登録内容</h3><OrderTable items={entryStaffOrders} onUpdate={updateOrderField} onDelete={deleteOrder} salespersons={salespersons} /></div></section>}
         {activeTab === 'branch_total' && <section className="space-y-4">
           <div className="flex justify-between items-start mb-2 print:hidden"><SectionHeader icon={PieChart} title={`${BRANCH_NAME} 合計・見込み`} subtitle="Branch Status" /><div className="flex items-center gap-2"><button onClick={handleExportPDF} disabled={isGeneratingPDF} className="bg-blue-600 text-white px-5 py-3 rounded-xl font-bold shadow-lg hover:bg-blue-700 flex items-center gap-3 disabled:opacity-50">{isGeneratingPDF ? <Loader2 size={20} className="animate-spin" /> : <FileDown size={20} />}印刷</button><button onClick={() => setShowBranchPreview(true)} className="bg-emerald-500 text-white px-4 py-2.5 rounded-xl font-bold text-sm shadow-md hover:bg-emerald-600 flex items-center gap-2"><Users size={18} />全体プレビュー</button></div></div>
