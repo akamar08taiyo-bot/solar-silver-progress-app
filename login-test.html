@@ -757,7 +757,9 @@ const randomKey = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b
 const nowIso = () => new Date().toISOString();
 
 // 登録されていない人：営業所を選んで「利用を申請」。管理者が承認すると、この画面のまま自動で開く
-const RequestScreen = ({ user, failed = false, isAdmin = false, onOpenAdmin }) => {
+// 「利用者の管理」のボタンに付ける、承認を待っている申請の数（0 なら出さない）
+const RequestBadge = ({ count }) => (count > 0 ? <span data-request-badge={count} className="ml-2 inline-block rounded-full bg-rose-500 px-2 py-0.5 text-[11px] font-bold leading-4 text-white align-middle">申請 {count}件</span> : null);
+const RequestScreen = ({ user, failed = false, isAdmin = false, requestCount = 0, onOpenAdmin }) => {
   const [request, setRequest] = useState(undefined);
   const [branchName, setBranchName] = useState(() => { try { return JSON.parse(localStorage.getItem('taiyo_portal_session') || 'null')?.office || ''; } catch { return ''; } });
   const [name, setName] = useState(user.displayName || '');
@@ -803,7 +805,7 @@ const RequestScreen = ({ user, failed = false, isAdmin = false, onOpenAdmin }) =
           {error && <p className="mt-3 text-red-500 text-xs font-bold text-center">{error}</p>}
         </>
       ) : <p className="text-center text-sm text-slate-500 font-bold">確認中…</p>}
-      {isAdmin && <button type="button" onClick={onOpenAdmin} className="mt-3 w-full bg-slate-800 text-white font-bold py-3 rounded-xl">利用者の管理（管理者）</button>}
+      {isAdmin && <button type="button" onClick={onOpenAdmin} className="mt-3 w-full bg-slate-800 text-white font-bold py-3 rounded-xl">利用者の管理（管理者）<RequestBadge count={requestCount} /></button>}
       <button type="button" onClick={() => signOut(auth).catch(() => {})} className="mt-3 w-full text-xs font-bold text-slate-500 underline">別のアカウントでログインする</button>
     </AuthCard>
   );
@@ -1920,7 +1922,7 @@ const TaiyoBulkDialog = ({ rows, salespersons, defaultStaffId, onClose, onSubmit
     </div>
   );
 };
-const MainApp = ({ branchSetting, isAdmin = false, onOpenAdmin = () => {} }) => {
+const MainApp = ({ branchSetting, isAdmin = false, requestCount = 0, onOpenAdmin = () => {} }) => {
   const BRANCH_ID = branchSetting.id;
   const BRANCH_NAME = branchSetting.name;
   const appId = typeof __app_id !== 'undefined' ? __app_id : branchSetting.appId;
@@ -2789,7 +2791,8 @@ const MainApp = ({ branchSetting, isAdmin = false, onOpenAdmin = () => {} }) => 
         <div className="max-w-6xl mx-auto px-5 h-20 flex items-center justify-between">
           <div className="flex items-center gap-4"><div className="hidden sm:block"><a href="https://akamar08taiyo-bot.github.io/taiyo-portal/" className="taiyo-portal-back">← 業務アプリポータルへ戻る</a></div><ShieldCheck size={32} className="text-blue-500 hidden sm:block" /><div><h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">受注残・進捗管理表</h1><p className="text-xs font-bold text-blue-500">{BRANCH_NAME}</p></div></div>
           <div className="flex items-center gap-3">
-            {isAdmin && <button onClick={onOpenAdmin} className="hidden sm:block text-xs font-bold text-white bg-slate-800 px-3 py-2 rounded-xl">利用者の管理</button>}
+            {/* 申請が来ていれば件数を出す（スマホの幅はここに入りきらないので、タブの下の帯で知らせる） */}
+            {isAdmin && <button onClick={onOpenAdmin} aria-label={requestCount ? `利用者の管理（申請が${requestCount}件来ています）` : '利用者の管理'} className={`hidden sm:block whitespace-nowrap text-xs font-bold text-white bg-slate-800 px-3 py-2 rounded-xl ${requestCount ? 'ring-2 ring-rose-400' : ''}`}>利用者の管理<RequestBadge count={requestCount} /></button>}
             <button onClick={handleLogout} className="hidden sm:block text-xs font-bold text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3 py-2 rounded-xl">ログアウト</button>
             <button onClick={() => setShowUpdateConfirm(true)} className="flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 sm:px-3 py-2 rounded-xl"><CheckCircle2 size={15} /><span className="hidden sm:inline">更新確認</span><span className="sm:hidden">確認</span></button>
             <div className="hidden md:flex items-center bg-slate-50 rounded-xl p-1 shadow-inner border border-slate-200"><button onClick={() => setZoomLevel((p) => Math.max(0.6, p - 0.1))} className="p-1.5 text-slate-600 hover:text-blue-500 hover:bg-white rounded-lg"><ZoomOut size={16} /></button><span className="text-xs font-bold text-slate-800 w-10 text-center">{Math.round(zoomLevel * 100)}%</span><button onClick={() => setZoomLevel((p) => Math.min(1.5, p + 0.1))} className="p-1.5 text-slate-600 hover:text-blue-500 hover:bg-white rounded-lg"><ZoomIn size={16} /></button></div>
@@ -2802,6 +2805,8 @@ const MainApp = ({ branchSetting, isAdmin = false, onOpenAdmin = () => {} }) => 
           {tabs.map((tab) => <button key={tab.id} onClick={() => setActiveTab(tab.id)} className={`flex-1 flex flex-col items-center justify-center min-w-[90px] border-b-4 font-bold text-xs sm:text-base transition-all gap-1 sm:gap-2 ${activeTab === tab.id ? 'border-blue-400 text-blue-500 bg-blue-50/20' : 'border-transparent text-slate-600 hover:text-slate-800'}`}><tab.icon size={20} /><span>{tab.label}</span></button>)}
         </div>
       </nav>
+      {/* スマホの幅：申請が来ていることを帯で知らせる（押すと利用者の管理） */}
+      {isAdmin && requestCount > 0 && <button type="button" onClick={onOpenAdmin} data-request-strip className="sm:hidden print:hidden block w-full bg-rose-50 border-b border-rose-200 text-rose-800 text-sm font-bold px-4 py-2 text-left">利用の申請が {requestCount}件 来ています（押すと利用者の管理）</button>}
       <main className="max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
         {!isLoading && !taiyoMissingClosed && taiyoMissing.length > 0 && <TaiyoMissingNotice rows={taiyoMissing} month={currentMonth} onClose={() => setTaiyoMissingClosed(true)} onTransfer={handleTaiyoTransfer} onBulk={() => setTaiyoBulkOpen(true)} />}
         {taiyoBulkOpen && taiyoMissing.length > 0 && <TaiyoBulkDialog rows={taiyoMissing} salespersons={salespersons} defaultStaffId={entryStaffId} onClose={() => setTaiyoBulkOpen(false)} onSubmit={async (items) => { if (await handleTaiyoBulk(items)) setTaiyoBulkOpen(false); }} />}
@@ -3630,12 +3635,18 @@ const App = () => {
     const offAdmin = onSnapshot(doc(db, 'admins', email), (snap) => setIsAdmin(snap.exists()), () => setIsAdmin(false));
     return () => { offMember(); offAdmin(); };
   }, [authUser]);
+  // 管理者：承認を待っている申請の数（「利用者の管理」のボタンに出す。ユーザーの指示「申請が来ていることを分かるようにする」2026-12-04）
+  const [requestCount, setRequestCount] = useState(0);
+  useEffect(() => {
+    if (!authUser || !isAdmin) { setRequestCount(0); return undefined; }
+    return onSnapshot(collection(db, 'accessRequests'), (s) => setRequestCount(s.size || 0), () => setRequestCount(0));
+  }, [authUser, isAdmin]);
   if (authUser === undefined) return <LoadingScreen />;
   if (!authUser) return <LoginScreen />;
   if (showAdmin && isAdmin) return <AdminScreen adminEmail={authUser.email} onClose={() => setShowAdmin(false)} />;
   if (member === undefined) return <LoadingScreen />;
-  if (!member) return <RequestScreen user={authUser} failed={memberFailed} isAdmin={isAdmin} onOpenAdmin={() => setShowAdmin(true)} />;
-  return <MainApp key={member.appId} branchSetting={toBranchSetting(member)} isAdmin={isAdmin} onOpenAdmin={() => setShowAdmin(true)} />;
+  if (!member) return <RequestScreen user={authUser} failed={memberFailed} isAdmin={isAdmin} requestCount={requestCount} onOpenAdmin={() => setShowAdmin(true)} />;
+  return <MainApp key={member.appId} branchSetting={toBranchSetting(member)} isAdmin={isAdmin} requestCount={requestCount} onOpenAdmin={() => setShowAdmin(true)} />;
 };
 
 createRoot(document.getElementById('root')).render(<App />);
