@@ -821,6 +821,7 @@ const AdminScreen = ({ adminEmail, onClose }) => {
   const [pick, setPick] = useState({});
   const [newOffice, setNewOffice] = useState({ name: '', source: 'new' });
   const [message, setMessage] = useState('');
+  const [mirrorFailed, setMirrorFailed] = useState(false); // 見積・提案書作成への写しを断られた
   const list = (snap) => snap.docs.map((d) => ({ ...d.data(), id: d.id }));
   useEffect(() => {
     const u = [
@@ -848,7 +849,12 @@ const AdminScreen = ({ adminEmail, onClose }) => {
   const reject = async (req) => { if (window.confirm(`${req.name || req.id} さんの申請を断りますか？`)) await deleteDoc(doc(db, 'accessRequests', req.id)).catch(() => {}); };
   const revoke = async (m) => { if (window.confirm(`${m.name || m.id} さんを使えないようにしますか？`)) await deleteDoc(doc(db, 'members', m.id)).then(async () => { await mirrorMember(m.id, null).catch(() => {}); flash('取り消しました'); }, () => flash('取り消せませんでした')); };
   // 開くたびに、承認の一覧を見積・提案書作成の Realtime Database にも写し直す（前に写せなかったものも合う）
-  useEffect(() => { members.forEach((m) => { if (m.branchId) mirrorMember(m.id, m).catch(() => {}); }); }, [members]);
+  // 写せなかったら知らせる（前は黙って失敗し、見積・提案書作成が「承認されています…」のまま入れない理由が分からなかった。2026-12-06 ユーザーの報告）
+  useEffect(() => {
+    let alive = true;
+    Promise.all(members.filter((m) => m.branchId).map((m) => mirrorMember(m.id, m).then(() => true, () => false))).then((r) => { if (alive) setMirrorFailed(r.includes(false)); });
+    return () => { alive = false; };
+  }, [members]);
   const addOffice = async () => {
     const name = newOffice.name;
     if (!name) return flash('営業所を選んでください');
@@ -868,6 +874,7 @@ const AdminScreen = ({ adminEmail, onClose }) => {
         </div>
         <div className="flex gap-2 flex-wrap">{tabBtn('requests', '申請', requests.length)}{tabBtn('members', '利用者', members.length)}{tabBtn('offices', '営業所', offices.length)}</div>
         {message && <p className="text-sm font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2">{message}</p>}
+        {mirrorFailed && <p data-mirror-failed className="text-sm text-amber-900 bg-amber-50 border border-amber-300 rounded-xl px-4 py-2">「見積・提案書作成」には承認を写せませんでした（受注残・進捗管理はそのまま使えます）。Firebase の管理画面の Realtime Database の「admins」に、管理者のメール（「.」を「,」に変えたもの）の登録が必要です。</p>}
         {tab === 'requests' && (requests.length === 0 ? <p className="text-sm font-bold text-slate-500">申請はありません</p> : requests.map((r) => (
           <div key={r.id} className={row}>
             <div className="flex-1 min-w-0"><div className="font-bold text-slate-800">{r.name || '（名前なし）'}</div><div className="text-xs text-slate-500 font-bold break-all">{r.id}・希望：{r.branchName}</div></div>
