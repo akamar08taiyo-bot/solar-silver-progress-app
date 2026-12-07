@@ -972,7 +972,6 @@ const NewEntryForm = React.memo(({ salespersons, onSubmit, selectedStaffId, onSt
             <div className="text-sm font-bold text-blue-900 leading-relaxed">
               <div>申請書・見積書作成から転記しました：{prefill.customerName}（{prefill.category === '特定福祉用具販売' ? '特定福祉用具' : prefill.category}）。内容を確かめて「案件を登録」を押してください。</div>
               {!prefill.staffFound && <div className="text-rose-700">{prefill.staffName ? `担当「${prefill.staffName}」が担当者にいません。` : '担当が入っていません。'}担当者を選んでください。</div>}
-              {!String(data.careManagerName || '').trim() && <div className="text-rose-700">ケアマネ名が申請書に入っていません。確かめて「ケアマネ名」に入れてください（わからなければ空のままでも登録できます）。</div>}
             </div>
             <button type="button" onClick={cancelTransfer} className="shrink-0 rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-sm font-bold text-blue-800 hover:bg-blue-100">転記をやめる</button>
           </div>
@@ -1028,7 +1027,6 @@ const NewEntryForm = React.memo(({ salespersons, onSubmit, selectedStaffId, onSt
           {isHospitalPlanCategory && <Field label="入院退院日"><input type="date" value={data.hospitalPlanDate || ''} onChange={(e) => setData({ ...data, hospitalPlanDate: e.target.value })} className="field-input text-base" /></Field>}
           {!isOtherSalesCategory && <Field label="区分"><select value={data.source} onChange={(e) => setData({ ...data, source: e.target.value })} className="field-input text-base">{sources.map((s) => <option key={s}>{s}</option>)}</select></Field>}
           {!isOtherSalesCategory && <Field label="事業所名"><input value={data.careHomeName} onChange={(e) => setData({ ...data, careHomeName: e.target.value })} placeholder="居宅名など" className="field-input text-base" {...JAPANESE_TEXT_INPUT_PROPS} /></Field>}
-          {!isOtherSalesCategory && <Field label="ケアマネ名"><input value={data.careManagerName || ''} onChange={(e) => setData({ ...data, careManagerName: e.target.value })} placeholder="ケアマネジャーの名前" className={`field-input text-base ${transferring && !String(data.careManagerName || '').trim() ? 'ring-2 ring-rose-400' : ''}`} {...JAPANESE_TEXT_INPUT_PROPS} /></Field>}
         </div>
         <div className="flex flex-col sm:flex-row justify-between items-center gap-6 pt-6 border-t-2 border-slate-100">
           {isHospitalPlanCategory ? <span /> : <label className="flex items-center gap-3 cursor-pointer"><input type="checkbox" checked={data.isCarryOver} onChange={(e) => setData({ ...data, isCarryOver: e.target.checked })} className="w-6 h-6 rounded border-slate-200 text-blue-500 shadow-sm" /><span className="font-bold text-slate-700">翌月繰越として登録</span></label>}
@@ -1077,7 +1075,7 @@ const OrderRow = React.memo(({ order, onUpdate, onDelete, salespersons = [] }) =
           <AutoSaveInput value={order.customerName} saveId={order.id} saveField="customerName" onSave={onUpdate} placeholder={isOtherSalesCategory ? '施設・病院名' : '利用者名'} className="w-full bg-transparent border-none outline-none font-bold text-sm text-slate-800 px-1 py-0.5 focus:bg-white focus:rounded min-w-0" />
         </div>
       </td>
-      <td className="py-1 px-2 w-[17%]">{isOtherSalesCategory ? <span className="block text-xs text-slate-400 font-bold px-1 py-0.5">対象外</span> : <><AutoSaveInput value={order.careHomeName} saveId={order.id} saveField="careHomeName" placeholder="事業所名" onSave={onUpdate} className="w-full bg-transparent border-none outline-none text-xs text-slate-600 font-bold px-1 py-0.5 focus:bg-white focus:rounded" />{order.careManagerName ? <span className="block text-[11px] text-slate-500 px-1" title="ケアマネ名">ケアマネ {order.careManagerName}</span> : null}</>}</td>
+      <td className="py-1 px-2 w-[17%]">{isOtherSalesCategory ? <span className="block text-xs text-slate-400 font-bold px-1 py-0.5">対象外</span> : <><AutoSaveInput value={order.careHomeName} saveId={order.id} saveField="careHomeName" placeholder="事業所名" onSave={onUpdate} className="w-full bg-transparent border-none outline-none text-xs text-slate-600 font-bold px-1 py-0.5 focus:bg-white focus:rounded" /></>}</td>
       <td className="py-1 px-2 w-[12%] text-center">
         {isHospitalPlanCategory && (
           <div className="flex flex-col items-center gap-1">
@@ -1821,7 +1819,7 @@ const TaiyoMissingNotice = ({ rows, month, onClose, onTransfer, onBulk = null })
   const item = (r) => (
     <li key={r.key} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg bg-white px-3 py-2 text-sm shadow-sm">
       <div className="min-w-0">
-        <div className="font-bold text-slate-800 break-words">{r.customer}<span className="ml-2 text-xs font-bold text-slate-600">{r.careHome || '居宅名なし'}</span>{r.careManager ? <span className="ml-1 text-xs font-bold text-slate-600">ケアマネ {r.careManager}</span> : <span className="ml-1 text-xs font-bold text-rose-600">ケアマネ名なし</span>}{r.staff && <span className="ml-2 text-xs font-normal text-slate-500">担当 {r.staff}</span>}</div>
+        <div className="font-bold text-slate-800 break-words">{r.customer}<span className="ml-2 text-xs font-bold text-slate-600">{r.careHome || '居宅名なし'}</span>{r.staff && <span className="ml-2 text-xs font-normal text-slate-500">担当 {r.staff}</span>}</div>
         {r.parts.length > 0 && <div className="text-xs text-slate-500">まとめて1件：{r.parts.map((p) => `${String(p.customer).replace(/\s*(様邸|様)$/, '')} 税込${yen(p.total)}円`).join('＋')}</div>}
       </div>
       <div className="ml-auto flex items-center gap-2">
@@ -1841,7 +1839,7 @@ const TaiyoMissingNotice = ({ rows, month, onClose, onTransfer, onBulk = null })
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div>
           <div className="text-lg font-bold text-amber-900">⚠ 受注残に入っていない売上があります（{Number(y)}年{Number(m)}月）</div>
-          <div className="text-sm text-amber-900">申請書・見積書作成の売上見込みにあって、この受注残にまだない案件です（受注残にある分・重複している分は除いています）。「転記」を押すと、新規案件登録にお客様名・居宅名・ケアマネ名・金額（税抜）・担当が入ります。確かめて「案件を登録」を押してください。「まとめて転記」は、確かめの画面で全部の案件をまとめて受注残に登録します。</div>
+          <div className="text-sm text-amber-900">申請書・見積書作成の売上見込みにあって、この受注残にまだない案件です（受注残にある分・重複している分は除いています）。「転記」を押すと、新規案件登録にお客様名・居宅名・金額（税抜）・担当が入ります。確かめて「案件を登録」を押してください。「まとめて転記」は、確かめの画面で全部の案件をまとめて受注残に登録します。</div>
         </div>
         <div className="flex shrink-0 flex-wrap justify-end gap-2">
           {onBulk && <button type="button" onClick={onBulk} className="rounded-lg border-2 border-blue-700 bg-blue-600 px-4 py-2 text-base font-bold text-white shadow hover:bg-blue-700">まとめて転記（{rows.length}件）</button>}
@@ -1859,13 +1857,14 @@ const TaiyoMissingNotice = ({ rows, month, onClose, onTransfer, onBulk = null })
 const TaiyoBulkDialog = ({ rows, salespersons, defaultStaffId, onClose, onSubmit }) => {
   const [items, setItems] = useState(() => rows.map((r) => {
     const staff = taiyoStaffOf(r.staff, salespersons);
-    return { key: r.key, keys: r.keys, on: true, customerName: r.customer, careHomeName: r.careHome || '', careManagerName: r.careManager || '', category: r.category, amount: r.amount, staffName: r.staff, staffFound: Boolean(staff), salespersonId: staff ? Number(staff.id) : Number(defaultStaffId || salespersons[0]?.id || 0) };
+    return { key: r.key, keys: r.keys, on: true, customerName: r.customer, careHomeName: r.careHome || '', careManagerName: '', category: r.category, amount: r.amount, staffName: r.staff, staffFound: Boolean(staff), salespersonId: staff ? Number(staff.id) : Number(defaultStaffId || salespersons[0]?.id || 0) };
   }));
   const [busy, setBusy] = useState(false);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const set = (key, patch) => setItems((list) => list.map((it) => (it.key === key ? { ...it, ...patch } : it)));
   const chosen = items.filter((it) => it.on);
-  const noCm = chosen.filter((it) => !it.careManagerName.trim());
+  // 受注残ではケアマネ名を使わない（ユーザーの指示「受注残管理アプリでは、ケアマネ名は不要」2026-12-07）。欄・確かめをなくし、転記でも入れない
+  const noCm = [];
   const noStaff = chosen.filter((it) => !it.salespersonId);
   const yen = (n) => Number(n || 0).toLocaleString('ja-JP');
   const submit = async (force = false) => {
@@ -1881,15 +1880,14 @@ const TaiyoBulkDialog = ({ rows, salespersons, defaultStaffId, onClose, onSubmit
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="text-xl font-bold text-slate-900">まとめて受注残に転記する</div>
-            <div className="text-sm text-slate-600">申請書の居宅名・ケアマネ名・金額（税抜）・担当を読み取りました。確かめて「登録する」を押してください。チェックを外した案件は登録しません。</div>
+            <div className="text-sm text-slate-600">申請書の居宅名・金額（税抜）・担当を読み取りました。確かめて「登録する」を押してください。チェックを外した案件は登録しません。</div>
           </div>
           <button type="button" onClick={onClose} className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-bold text-slate-700 hover:bg-slate-100">やめる</button>
         </div>
-        {noCm.length > 0 && <div role="alert" className="rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-2 text-sm font-bold text-rose-800">ケアマネ名が入っていない案件が{noCm.length}件あります（赤い欄）。申請書を確かめて入れてください。</div>}
         {noStaff.length > 0 && <div className="rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-2 text-sm font-bold text-rose-800">担当者を選んでください（{noStaff.length}件）。</div>}
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-sm">
-            <thead><tr className="bg-slate-100 text-left text-xs text-slate-600"><th className="p-2 whitespace-nowrap">登録</th><th className="p-2">区分</th><th className="p-2">お客様名</th><th className="p-2">居宅名</th><th className="p-2">ケアマネ名</th><th className="p-2">担当者</th><th className="p-2 text-right">金額（税抜）</th></tr></thead>
+          <table className="w-full min-w-[620px] text-sm">
+            <thead><tr className="bg-slate-100 text-left text-xs text-slate-600"><th className="p-2 whitespace-nowrap">登録</th><th className="p-2">区分</th><th className="p-2">お客様名</th><th className="p-2">居宅名</th><th className="p-2">担当者</th><th className="p-2 text-right">金額（税抜）</th></tr></thead>
             <tbody>
               {items.map((it) => (
                 <tr key={it.key} className={`border-t border-slate-100 ${it.on ? '' : 'opacity-40'}`}>
@@ -1897,7 +1895,6 @@ const TaiyoBulkDialog = ({ rows, salespersons, defaultStaffId, onClose, onSubmit
                   <td className="p-2 whitespace-nowrap text-xs font-bold">{it.category === '特定福祉用具販売' ? '特定福祉用具' : it.category}</td>
                   <td className="p-2 font-bold whitespace-nowrap">{it.customerName}</td>
                   <td className="p-2"><input value={it.careHomeName} onChange={(e) => set(it.key, { careHomeName: e.target.value })} placeholder="居宅名" aria-label={`${it.customerName}の居宅名`} className={input} /></td>
-                  <td className="p-2"><input value={it.careManagerName} onChange={(e) => set(it.key, { careManagerName: e.target.value })} placeholder="未入力（確かめる）" aria-label={`${it.customerName}のケアマネ名`} className={`${input} ${it.on && !it.careManagerName.trim() ? 'border-rose-400 bg-rose-50 ring-2 ring-rose-300' : ''}`} /></td>
                   <td className="p-2">
                     <select value={it.salespersonId || ''} onChange={(e) => set(it.key, { salespersonId: Number(e.target.value) })} aria-label={`${it.customerName}の担当者`} className={`${input} ${!it.staffFound ? 'border-amber-400' : ''}`}>
                       {!it.salespersonId && <option value="">選ぶ</option>}
@@ -2249,7 +2246,7 @@ const MainApp = ({ branchSetting, isAdmin = false, requestCount = 0, onOpenAdmin
   const handleTaiyoTransfer = useCallback((row) => {
     const staff = taiyoStaffOf(row.staff, salespersons);
     if (staff) setEntryStaffId(Number(staff.id));
-    setEntryPrefill({ seq: Date.now(), keys: row.keys, customerName: row.customer, careHomeName: row.careHome, careManagerName: row.careManager || '', category: row.category, source: inferSourceFromCareHomeName(row.careHome), amount: row.amount, staffName: row.staff, staffFound: Boolean(staff) });
+    setEntryPrefill({ seq: Date.now(), keys: row.keys, customerName: row.customer, careHomeName: row.careHome, careManagerName: '', category: row.category, source: inferSourceFromCareHomeName(row.careHome), amount: row.amount, staffName: row.staff, staffFound: Boolean(staff) });
     setActiveTab('new_entry');
   }, [salespersons]);
   const clearEntryPrefill = useCallback(() => setEntryPrefill(null), []);
