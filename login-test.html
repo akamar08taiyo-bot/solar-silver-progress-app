@@ -205,6 +205,10 @@ const readTaiyoSales = (storage, branchName) => {
   const read = (key) => { try { return JSON.parse(storage.getItem(key) || 'null'); } catch { return null; } };
   const jutaku = read('taiyo-jutaku-sales-v1');
   const tokuteiMonths = jutaku && jutaku.tokuteiMonths && typeof jutaku.tokuteiMonths === 'object' ? jutaku.tokuteiMonths : {};
+  // 施工済・納品済（申請書・見積書作成の売上見込みのチェック）と、変えた時刻（下の planTaiyoDone。2026-12-10）。特定福祉用具は手で変えた分（tokuteiDone）、なければ案件の状態（納品・集金）
+  const tokuteiDone = jutaku && jutaku.tokuteiDone && typeof jutaku.tokuteiDone === 'object' ? jutaku.tokuteiDone : {};
+  const tokuteiDoneAt = jutaku && jutaku.tokuteiDoneAt && typeof jutaku.tokuteiDoneAt === 'object' ? jutaku.tokuteiDoneAt : {};
+  const time = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
   for (const src of TAIYO_CHECK_SOURCES) {
     const data = read(src.key);
     const rows = data && Array.isArray(data.rows) ? data.rows : [];
@@ -220,7 +224,10 @@ const readTaiyoSales = (storage, branchName) => {
       // 書いたアプリの営業所がこの画面の営業所とちがえば出さない（営業所がない古い形は、この端末の営業所とみなす）
       const office = typeof r.office === 'string' ? r.office.trim() : '';
       if (office && branchName && office !== branchName) continue;
-      out.push({ key: `${src.kind}:${r.id}`, kind: src.kind, category: src.category, customer, careHome: String(r.careOffice || '').trim(), careManager: String(r.careManager || '').normalize('NFKC').replace(/[\s　]+/g, ' ').trim(), staff: String(r.staff || '').trim(), amount, total: total || Math.round(amount * 1.1), month });
+      const override = src.kind === 'tokutei' ? tokuteiDone[r.id] : undefined;
+      const done = src.kind === 'jutaku' ? r.done === true : (typeof override === 'boolean' ? override : (r.status === '納品' || r.status === '集金'));
+      const doneAt = time(src.kind === 'jutaku' ? r.doneAt : tokuteiDoneAt[r.id]);
+      out.push({ key: `${src.kind}:${r.id}`, kind: src.kind, category: src.category, customer, careHome: String(r.careOffice || '').trim(), careManager: String(r.careManager || '').normalize('NFKC').replace(/[\s　]+/g, ' ').trim(), staff: String(r.staff || '').trim(), amount, total: total || Math.round(amount * 1.1), month, done, doneAt });
     }
   }
   return out;
@@ -277,10 +284,58 @@ const missingTaiyoSales = (sales, orders, month) => {
       amount,
       total: rows.reduce((a, r) => a + r.total, 0),
       month: first.month,
+      done: rows.every((r) => r.done === true), // 施工済・納品済（転記すると売上済で入る。2026-12-10）
       parts: rows.length > 1 ? rows.map((r) => ({ customer: r.customer, amount: r.amount, total: r.total })) : []
     });
   }
   return out;
+};
+// 施工済・納品済 ⇔ 売上済（ユーザーの指示「申請書の施工済みであったり納品済みの分に関して受注残に転記したときに、受注残管理表の方では売上済みや
+// 施工済みって言うふうになっていませんので、その部分も連動するようにしてください。…もし仮に受注管理表で施工済みにした場合は、申請書の方でも施工済みにする」2026-12-10）。
+// 転記した行（taiyoLinks。前の版で入れた行の taiyoLink も）の売上済・未売上と、申請書・見積書作成のまとめの施工済（住宅改修）・納品済（特定福祉用具）をくらべ、
+// ちがえば、変えた時刻の新しいほうに合わせる（受注残は行の statusAt＝状態を変えた時刻、申請書・見積書作成は doneAt）。同じ時刻（どちらも時刻のない前の版のデータ＝0）は「済」にそろえる。
+// ・申請書・見積書作成のほうが新しい → 受注残の行の状態を直す（updates）
+// ・受注残のほうが新しい → この端末の localStorage（taiyo-progress-done-v1）に書き（push）、申請書・見積書作成が開いたときに施工済・納品済を合わせる
+//   （住宅改修の src/sasaoka/progressDone.ts。決まりは同じ）。同じサイトなので、つながるのは同じ端末で両方を開いたとき
+// 1行に2つ以上の案件をまとめた行（【実費】でない同じお客様の分）は、全部が済のときだけ済
+const TAIYO_DONE_KEY = 'taiyo-progress-done-v1';
+const TAIYO_DONE_CATEGORIES = ['住宅改修', '特定福祉用具販売'];
+const taiyoLinksOf = (o) => [...new Set([...(Array.isArray(o.taiyoLinks) ? o.taiyoLinks : []), o.taiyoLink].filter((k) => typeof k === 'string' && k))];
+// まとめの案件（keys）が済か・変えた時刻（いちばん新しい時刻）。まとめにどれもなければ null
+const taiyoDoneOf = (keys, sales) => {
+  const byKey = sales instanceof Map ? sales : new Map(sales.map((r) => [r.key, r]));
+  const rows = keys.map((k) => byKey.get(k)).filter(Boolean);
+  if (!rows.length) return null;
+  return { done: rows.every((r) => r.done), at: Math.max(0, ...rows.map((r) => r.doneAt || 0)) };
+};
+const planTaiyoDone = (orders, sales) => {
+  const byKey = new Map(sales.map((r) => [r.key, r]));
+  const updates = [];
+  const push = {};
+  for (const o of orders) {
+    if (!o || !o.id || !TAIYO_DONE_CATEGORIES.includes(o.category)) continue;
+    const keys = taiyoLinksOf(o);
+    const j = keys.length ? taiyoDoneOf(keys, byKey) : null;
+    if (!j) continue;
+    const done = isCompletedStatus(o.status);
+    if (j.done === done) continue;
+    const at = Number(o.statusAt) > 0 ? Math.round(Number(o.statusAt)) : 0;
+    if (j.at > at || (j.at === at && j.done)) updates.push({ id: o.id, status: j.done ? '売上済' : '未売上', statusAt: j.at, done: j.done });
+    else keys.forEach((k) => { push[k] = { done, at }; });
+  }
+  return { updates, push };
+};
+// 受注残のほうが新しい案件を書く（{v: 1, offices: {営業所名: {キー: {done, at}}}}。ほかの営業所の分はそのまま）。中身が同じなら書かない
+const writeTaiyoDone = (storage, branchName, push) => {
+  try {
+    let d = null;
+    try { d = JSON.parse(storage.getItem(TAIYO_DONE_KEY) || 'null'); } catch { d = null; }
+    const offices = d && d.offices && typeof d.offices === 'object' && !Array.isArray(d.offices) ? { ...d.offices } : {};
+    if (Object.keys(push).length) offices[branchName] = push;
+    else delete offices[branchName];
+    const text = JSON.stringify({ v: 1, offices });
+    if ((storage.getItem(TAIYO_DONE_KEY) || JSON.stringify({ v: 1, offices: {} })) !== text) storage.setItem(TAIYO_DONE_KEY, text);
+  } catch { /* 書けなくても受注残は困らない */ }
 };
 // 担当の名前（見積書の担当）から受注残の担当者（マスタ設定）を探す：同じ名前（すき間・全角半角のちがいは同じ）→
 // 姓だけが同じ人が1人だけ（「久保 匠史」と担当者「久保」、逆も。行橋営業所の担当者は姓だけで登録してある）→
@@ -961,7 +1016,7 @@ const NewEntryForm = React.memo(({ salespersons, onSubmit, selectedStaffId, onSt
   // 受注残に入っていない売上のお知らせの「転記」：お客様名・居宅名・金額（税抜）・区分を入れる（担当は MainApp が選ぶ）。taiyoLinks はどの案件か（登録した行に残す）
   useEffect(() => {
     if (!prefill) return;
-    setData((prev) => ({ ...prev, category: prefill.category, status: getStatusesByCategory(prefill.category)[0], source: prefill.source, customerName: prefill.customerName, careHomeName: prefill.careHomeName, careManagerName: prefill.careManagerName || '', amount: String(prefill.amount), isCarryOver: false, billingType: 'full', hospitalPlanDate: '', taiyoLinks: prefill.keys }));
+    setData((prev) => ({ ...prev, category: prefill.category, status: prefill.status || getStatusesByCategory(prefill.category)[0], source: prefill.source, customerName: prefill.customerName, careHomeName: prefill.careHomeName, careManagerName: prefill.careManagerName || '', amount: String(prefill.amount), isCarryOver: false, billingType: 'full', hospitalPlanDate: '', taiyoLinks: prefill.keys }));
     requestAnimationFrame(() => formTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }, [prefill?.seq]);
   const transferring = Boolean(prefill && data.taiyoLinks);
@@ -1866,7 +1921,7 @@ const TaiyoMissingNotice = ({ rows, month, onClose, onTransfer, onBulk = null })
   const item = (r) => (
     <li key={r.key} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg bg-white px-3 py-2 text-sm shadow-sm">
       <div className="min-w-0">
-        <div className="font-bold text-slate-800 break-words">{r.customer}<span className="ml-2 text-xs font-bold text-slate-600">{r.careHome || '居宅名なし'}</span>{r.staff && <span className="ml-2 text-xs font-normal text-slate-500">担当 {r.staff}</span>}</div>
+        <div className="font-bold text-slate-800 break-words">{r.customer}{r.done && <span className="ml-2 rounded bg-emerald-500 px-1.5 py-0.5 text-[11px] font-bold text-white whitespace-nowrap">{r.kind === 'tokutei' ? '納品済' : '施工済'}</span>}<span className="ml-2 text-xs font-bold text-slate-600">{r.careHome || '居宅名なし'}</span>{r.staff && <span className="ml-2 text-xs font-normal text-slate-500">担当 {r.staff}</span>}</div>
         {r.parts.length > 0 && <div className="text-xs text-slate-500">まとめて1件：{r.parts.map((p) => `${String(p.customer).replace(/\s*(様邸|様)$/, '')} 税込${yen(p.total)}円`).join('＋')}</div>}
       </div>
       <div className="ml-auto flex items-center gap-2">
@@ -1992,7 +2047,17 @@ const MainApp = ({ branchSetting, isAdmin = false, requestCount = 0, onOpenAdmin
   const [chartConfig, setChartConfig] = useState(DEFAULT_CHART_CONFIG);
   // 受注残に入っていない売上（申請書・見積書作成のまとめ。見るだけ）。閉じたらこの画面のあいだは出さない
   const [taiyoMissingClosed, setTaiyoMissingClosed] = useState(false);
-  const taiyoMissing = useMemo(() => missingTaiyoSales(readTaiyoSales(localStorage, BRANCH_NAME), orders, currentMonth), [orders, currentMonth, BRANCH_NAME]);
+  // 申請書・見積書作成のまとめ：別のタブで書きかえたとき（storage）・画面に戻ったとき（focus）にも読み直す（施工済・納品済の連動。2026-12-10）
+  const [taiyoVer, setTaiyoVer] = useState(0);
+  useEffect(() => {
+    const bump = () => setTaiyoVer((v) => v + 1);
+    const onStorage = (e) => { if (e.key === null || TAIYO_CHECK_SOURCES.some((src) => src.key === e.key)) bump(); };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', bump);
+    return () => { window.removeEventListener('storage', onStorage); window.removeEventListener('focus', bump); };
+  }, []);
+  const taiyoSales = useMemo(() => readTaiyoSales(localStorage, BRANCH_NAME), [orders, taiyoVer, BRANCH_NAME]);
+  const taiyoMissing = useMemo(() => missingTaiyoSales(taiyoSales, orders, currentMonth), [taiyoSales, orders, currentMonth]);
   // お知らせの「転記」で新規案件登録に入れる中身（seq が変わるたびにフォームに入れる）
   const [entryPrefill, setEntryPrefill] = useState(null);
   const [loginHistory, setLoginHistory] = useState([]);
@@ -2257,6 +2322,7 @@ const MainApp = ({ branchSetting, isAdmin = false, requestCount = 0, onOpenAdmin
       const order = orders.find((item) => item.id === id);
       if (isHospitalPlanCategoryName(order?.category)) updateData.hospitalPlanAmountMode = 'adjusted';
     }
+    if (field === 'status') updateData.statusAt = Date.now(); // 状態を変えた時刻（申請書・見積書作成の施工済・納品済とどちらが新しいかくらべる。2026-12-10）
     if (field === 'isCarryOver' && value) updateData.isMoveToPrevious = false;
     if (field === 'isMoveToPrevious' && value) updateData.isCarryOver = false;
     await updateDoc(doc(db, ...basePath, 'orders', id), updateData);
@@ -2278,8 +2344,11 @@ const MainApp = ({ branchSetting, isAdmin = false, requestCount = 0, onOpenAdmin
     const newId = `order_${Date.now()}`;
     let finalAmount = Number(data.amount || 0);
     if (data.billingType === 'half') finalAmount = Math.floor(finalAmount / 2);
+    // 転記：申請書・見積書作成の施工済・納品済と同じ状態なら、その時刻（ちがう状態を選んだら今）。2026-12-10
+    const done = links.length ? taiyoDoneOf(links, taiyoSales) : null;
+    const statusAt = done ? (isCompletedStatus(data.status) === done.done ? done.at : Date.now()) : 0;
     try {
-      await setDoc(doc(db, ...basePath, 'orders', newId), { ...data, ...(links.length ? { taiyoLinks: links } : {}), isCarryOver: isHospitalPlanCategoryName(data.category) ? false : Boolean(data.isCarryOver), hospitalPlanDayType: null, hospitalPlanAmountMode: isHospitalPlanCategoryName(data.category) ? 'adjusted' : null, hospitalPlanDate: isHospitalPlanCategoryName(data.category) ? (data.hospitalPlanDate || '') : null, isHospitalPlanReflected: isHospitalPlanCategoryName(data.category) ? false : null, completionDocumentSubmittedDate: APPLICATION_MARK_CATEGORIES.includes(data.category) ? '' : null, isApplying: false, isMoveToPrevious: false, targetMonth: currentMonth, salespersonId: entryStaffId, amount: finalAmount, createdAt: new Date().toISOString() });
+      await setDoc(doc(db, ...basePath, 'orders', newId), { ...data, ...(links.length ? { taiyoLinks: links } : {}), ...(statusAt ? { statusAt } : {}), isCarryOver: isHospitalPlanCategoryName(data.category) ? false : Boolean(data.isCarryOver), hospitalPlanDayType: null, hospitalPlanAmountMode: isHospitalPlanCategoryName(data.category) ? 'adjusted' : null, hospitalPlanDate: isHospitalPlanCategoryName(data.category) ? (data.hospitalPlanDate || '') : null, isHospitalPlanReflected: isHospitalPlanCategoryName(data.category) ? false : null, completionDocumentSubmittedDate: APPLICATION_MARK_CATEGORIES.includes(data.category) ? '' : null, isApplying: false, isMoveToPrevious: false, targetMonth: currentMonth, salespersonId: entryStaffId, amount: finalAmount, createdAt: new Date().toISOString() });
       showMessage(links.length ? '転記して登録しました' : '登録しました');
       if (links.length) setEntryPrefill(null);
     } catch (e) {
@@ -2288,14 +2357,15 @@ const MainApp = ({ branchSetting, isAdmin = false, requestCount = 0, onOpenAdmin
       showError('登録に失敗しました。通信状況をご確認のうえ、もう一度お試しください。入力した内容は消えていません。');
       throw e;
     }
-  }, [basePath, currentMonth, entryStaffId, orders, showMessage, showError]);
-  // お知らせの「転記」：担当の名前から担当者を選び、新規案件登録を開いて中身を入れる
+  }, [basePath, currentMonth, entryStaffId, orders, showMessage, showError, taiyoSales]);
+  // お知らせの「転記」：担当の名前から担当者を選び、新規案件登録を開いて中身を入れる。施工済・納品済なら状態は売上済（2026-12-10）
   const handleTaiyoTransfer = useCallback((row) => {
     const staff = taiyoStaffOf(row.staff, salespersons);
     if (staff) setEntryStaffId(Number(staff.id));
-    setEntryPrefill({ seq: Date.now(), keys: row.keys, customerName: row.customer, careHomeName: row.careHome, careManagerName: '', category: row.category, source: inferSourceFromCareHomeName(row.careHome), amount: row.amount, staffName: row.staff, staffFound: Boolean(staff) });
+    const done = taiyoDoneOf(row.keys, taiyoSales);
+    setEntryPrefill({ seq: Date.now(), keys: row.keys, customerName: row.customer, careHomeName: row.careHome, careManagerName: '', category: row.category, source: inferSourceFromCareHomeName(row.careHome), amount: row.amount, staffName: row.staff, staffFound: Boolean(staff), status: done && done.done ? '売上済' : '' });
     setActiveTab('new_entry');
-  }, [salespersons]);
+  }, [salespersons, taiyoSales]);
   const clearEntryPrefill = useCallback(() => setEntryPrefill(null), []);
   // お知らせの「まとめて転記」：確かめの画面（TaiyoBulkDialog）で確かめた案件を、まとめて受注残に登録する（重複は除く）
   const [taiyoBulkOpen, setTaiyoBulkOpen] = useState(false);
@@ -2310,9 +2380,10 @@ const MainApp = ({ branchSetting, isAdmin = false, requestCount = 0, onOpenAdmin
     const base = Date.now();
     const at = new Date().toISOString();
     list.forEach((it, i) => {
+      const done = taiyoDoneOf(it.keys, taiyoSales); // 施工済・納品済なら売上済（2026-12-10）
       batch.set(doc(db, ...basePath, 'orders', `order_${base + i}`), {
         customerName: it.customerName, careHomeName: it.careHomeName, careManagerName: it.careManagerName, category: it.category, source: inferSourceFromCareHomeName(it.careHomeName),
-        amount: Number(it.amount) || 0, status: getStatusesByCategory(it.category)[0], billingType: 'full', taiyoLinks: it.keys,
+        amount: Number(it.amount) || 0, status: done && done.done ? '売上済' : getStatusesByCategory(it.category)[0], ...(done && done.at ? { statusAt: done.at } : {}), billingType: 'full', taiyoLinks: it.keys,
         isCarryOver: false, hospitalPlanDayType: null, hospitalPlanAmountMode: null, hospitalPlanDate: null, isHospitalPlanReflected: null,
         completionDocumentSubmittedDate: APPLICATION_MARK_CATEGORIES.includes(it.category) ? '' : null, isApplying: false, isMoveToPrevious: false,
         targetMonth: currentMonth, salespersonId: Number(it.salespersonId), createdAt: at
@@ -2326,7 +2397,26 @@ const MainApp = ({ branchSetting, isAdmin = false, requestCount = 0, onOpenAdmin
     }
     showMessage(`${list.length}件を受注残に転記しました${items.length > list.length ? `（${items.length - list.length}件は受注残にあるので除きました）` : ''}`);
     return true;
-  }, [basePath, currentMonth, orders, showMessage, showError]);
+  }, [basePath, currentMonth, orders, showMessage, showError, taiyoSales]);
+  // 施工済・納品済 ⇔ 売上済（上の planTaiyoDone）：申請書・見積書作成のほうが新しい行の状態を直し、受注残のほうが新しい案件を申請書・見積書作成に渡す（2026-12-10）。
+  // 直すのは読み込みが終わってから（読み込み前の空の受注残で、渡す分を消さない）。同じ直しを2度書かない
+  const taiyoDoneSent = useRef(new Set());
+  useEffect(() => {
+    if (isLoading) return;
+    const { updates, push } = planTaiyoDone(orders, taiyoSales);
+    writeTaiyoDone(localStorage, BRANCH_NAME, push);
+    const sig = (u) => `${u.id}|${u.status}|${u.statusAt}`;
+    const todo = updates.filter((u) => !taiyoDoneSent.current.has(sig(u)));
+    if (!todo.length) return;
+    todo.forEach((u) => taiyoDoneSent.current.add(sig(u)));
+    const batch = writeBatch(db);
+    todo.forEach((u) => batch.update(doc(db, ...basePath, 'orders', u.id), { status: u.status, statusAt: u.statusAt }));
+    batch.commit().then(() => {
+      const on = todo.filter((u) => u.done).length;
+      const off = todo.length - on;
+      showMessage(`申請書・見積書作成の施工済・納品済に合わせて、${[on ? `${on}件を売上済` : '', off ? `${off}件を未売上` : ''].filter(Boolean).join('・')}にしました`);
+    }).catch(() => todo.forEach((u) => taiyoDoneSent.current.delete(sig(u))));
+  }, [isLoading, orders, taiyoSales, basePath, BRANCH_NAME, showMessage]);
 
   const handleAddListRow = useCallback(async (category = RENTAL_CATEGORIES[0]) => {
     const targetStaffId = listStaffId === 'all' ? (salespersons[0]?.id || entryStaffId) : listStaffId;
@@ -3566,7 +3656,7 @@ const DataPortabilityCard = ({ onExport, onImportClick, importRef, onImport, log
 
 const PreviewModal = ({ onClose, onExport, isGeneratingPDF, branchSummary, data, branchTotalSourceFilter, setBranchTotalSourceFilter, branchSourceBreakdownOpen = {}, onToggleBranchSourceBreakdown = () => {}, currentMonth }) => <div className="fixed inset-0 z-[100] bg-slate-900/80 backdrop-blur-sm p-4 sm:p-8 overflow-y-auto flex items-start justify-center modal-overlay"><div className="bg-white w-full max-w-[1400px] rounded-2xl shadow-2xl overflow-hidden my-4 sm:my-8 modal-content"><div className="flex justify-between items-center p-4 sm:p-6 border-b border-slate-200 bg-slate-50 sticky top-0 z-10 print:hidden"><h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2"><PieChart className="text-blue-500" />営業所合計 プレビュー</h2><div className="flex items-center gap-2"><button onClick={onExport} className="bg-blue-600 text-white px-6 py-2 rounded-xl font-bold shadow-sm flex items-center gap-2">{isGeneratingPDF ? <Loader2 size={18} className="animate-spin" /> : <FileDown size={18} />}印刷</button><button onClick={onClose} className="bg-slate-200 hover:bg-slate-300 text-slate-700 px-6 py-2 rounded-xl font-bold shadow-sm">閉じる</button></div></div><div className="p-4 sm:p-6 space-y-6"><BranchSourceFilter currentFilter={branchTotalSourceFilter} onChange={setBranchTotalSourceFilter} prefix="preview" /><BranchSummaryCards summary={branchSummary} staffBreakdown={data} openMap={branchSourceBreakdownOpen} onToggle={onToggleBranchSourceBreakdown} /><BacklogTotalCard totalAmt={branchSummary.rentalBacklogTotalAmt} baseAmt={branchSummary.rentalBacklogBaseAmt} hospitalPlanAmt={branchSummary.hospitalPlanBacklogAmt} newCnt={branchSummary.monthlyRentalNewCnt} newAmt={branchSummary.monthlyRentalNewAmt} existingCnt={branchSummary.monthlyRentalExistingCnt} existingAmt={branchSummary.monthlyRentalExistingAmt} currentMonth={currentMonth} /><Card noPadding className="border border-slate-200 shadow-xl rounded-2xl overflow-hidden"><div className="bg-blue-500 text-white px-5 py-3 font-bold text-base uppercase tracking-widest flex items-center gap-3"><TrendingUp size={18} />進捗ステータス詳細（全所員一覧）</div><ProgressTable data={data} staffIdFilter="all" /></Card></div></div></div>;
 
-const Usage = () => <section className="space-y-6"><SectionHeader icon={Info} title="アプリの使い方・活用術" subtitle="How to use & Tips" /><Card className="p-6 sm:p-10 space-y-10 shadow-md border-slate-200 text-slate-800"><div className="bg-blue-50 border border-blue-100 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"><div><h3 className="text-lg font-bold text-slate-800 mb-1">印刷用の説明書</h3><p className="text-sm font-bold text-slate-600 leading-relaxed">配布先の方は localhost ではなく、公開URLの説明書を開いてください。</p></div><a href="./manual.html" target="_blank" rel="noreferrer" className="shrink-0 bg-blue-600 text-white px-5 py-3 rounded-xl font-bold text-sm shadow-md hover:bg-blue-700 text-center">説明書を開く</a></div><div><h3 className="text-lg font-bold border-l-4 border-slate-800 pl-3 mb-4">最初にやるべきこと</h3><p className="text-sm pl-6 font-bold leading-relaxed text-slate-700">「マスタ設定」タブを開き、各スタッフの名前を追加した上で、今月の「予算」や「目標数値」を入力してください。<br />これにより、目標進捗や営業所合計のグラフが正しく描画されるようになります。</p></div><div className="border-b border-slate-100 pb-6"><h3 className="text-xl font-bold flex items-center gap-2 mb-4">正確な数値管理のために</h3><p className="font-bold leading-relaxed text-sm sm:text-base text-slate-800">正確な数値を算出するには、日々の受注案件を確実に入力することが重要です。入力を徹底することで、営業所全体の着地予測や個人の目標達成度が正しく可視化されます。</p></div><div className="space-y-6"><h3 className="text-lg font-bold border-l-4 border-slate-800 pl-3">各機能の役割と使い方</h3>{[[Plus, '登録', '新規案件や追加案件を入力します。別商品交換の場合は納品と回収の差額の金額を入力してください。'], [List, '受注残一覧', '登録案件の状態を管理します。担当者やカテゴリごとに案件を絞り込めます。申請書・見積書作成の売上見込みにあって受注残にない案件は、画面の上の黄色のお知らせで分かります（お客様名・居宅名・金額・担当つき。受注残にある分・重複している分は除きます）。「転記」を押すと新規案件登録に入るので、確かめて「案件を登録」を押してください（自動では入りません）。'], [PieChart, '営業所合計', '営業所全体の今月の実績と見込みを自動集計します。'], [BarChart3, '目標進捗', 'マスタで設定した個人目標に対する現在の達成状況を確認できます。'], [LineChart, '推移グラフ', '4月始まりの今年度の月別実績推移を表示します。']].map(([Icon, title, text]) => <div key={title} className="space-y-2"><p className="font-bold flex items-center gap-2 text-slate-800"><Icon size={18} className="text-slate-700" />{title}</p><p className="text-sm pl-6 leading-relaxed font-bold text-slate-700">{text}</p></div>)}</div></Card></section>;
+const Usage = () => <section className="space-y-6"><SectionHeader icon={Info} title="アプリの使い方・活用術" subtitle="How to use & Tips" /><Card className="p-6 sm:p-10 space-y-10 shadow-md border-slate-200 text-slate-800"><div className="bg-blue-50 border border-blue-100 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"><div><h3 className="text-lg font-bold text-slate-800 mb-1">印刷用の説明書</h3><p className="text-sm font-bold text-slate-600 leading-relaxed">配布先の方は localhost ではなく、公開URLの説明書を開いてください。</p></div><a href="./manual.html" target="_blank" rel="noreferrer" className="shrink-0 bg-blue-600 text-white px-5 py-3 rounded-xl font-bold text-sm shadow-md hover:bg-blue-700 text-center">説明書を開く</a></div><div><h3 className="text-lg font-bold border-l-4 border-slate-800 pl-3 mb-4">最初にやるべきこと</h3><p className="text-sm pl-6 font-bold leading-relaxed text-slate-700">「マスタ設定」タブを開き、各スタッフの名前を追加した上で、今月の「予算」や「目標数値」を入力してください。<br />これにより、目標進捗や営業所合計のグラフが正しく描画されるようになります。</p></div><div className="border-b border-slate-100 pb-6"><h3 className="text-xl font-bold flex items-center gap-2 mb-4">正確な数値管理のために</h3><p className="font-bold leading-relaxed text-sm sm:text-base text-slate-800">正確な数値を算出するには、日々の受注案件を確実に入力することが重要です。入力を徹底することで、営業所全体の着地予測や個人の目標達成度が正しく可視化されます。</p></div><div className="space-y-6"><h3 className="text-lg font-bold border-l-4 border-slate-800 pl-3">各機能の役割と使い方</h3>{[[Plus, '登録', '新規案件や追加案件を入力します。別商品交換の場合は納品と回収の差額の金額を入力してください。'], [List, '受注残一覧', '登録案件の状態を管理します。担当者やカテゴリごとに案件を絞り込めます。申請書・見積書作成の売上見込みにあって受注残にない案件は、画面の上の黄色のお知らせで分かります（お客様名・居宅名・金額・担当つき。受注残にある分・重複している分は除きます）。「転記」を押すと新規案件登録に入るので、確かめて「案件を登録」を押してください（自動では入りません）。申請書・見積書作成で施工済・納品済にした案件は、転記した行が「売上済」になります。受注残で売上済にした行は、申請書・見積書作成も施工済・納品済になります（同じ端末で両方を開いたとき）。'], [PieChart, '営業所合計', '営業所全体の今月の実績と見込みを自動集計します。'], [BarChart3, '目標進捗', 'マスタで設定した個人目標に対する現在の達成状況を確認できます。'], [LineChart, '推移グラフ', '4月始まりの今年度の月別実績推移を表示します。']].map(([Icon, title, text]) => <div key={title} className="space-y-2"><p className="font-bold flex items-center gap-2 text-slate-800"><Icon size={18} className="text-slate-700" />{title}</p><p className="text-sm pl-6 leading-relaxed font-bold text-slate-700">{text}</p></div>)}</div></Card></section>;
 
 const createEmptySummary = () => ({
   rentalNew: { doneCnt: 0, doneAmt: 0, forecastCnt: 0, forecastAmt: 0, sourceCount: { 包括: 0, 居宅: 0, '退院/連携室': 0 } },

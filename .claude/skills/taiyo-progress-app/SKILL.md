@@ -44,13 +44,32 @@ description: 太陽シルバーサービスの業務アプリ「受注残・進�
   登録した行には `taiyoLinks`（申請書・見積書作成のどの案件か）が残る。登録の前に受注残に同じお客様・区分・月の行があれば登録しない（`handleEntrySubmit`）。「転記をやめる」で消す。
 - テスト：`test/taiyoCheck.test.mjs`（単体）・`test/e2e-taiyo-transfer.mjs`（ブラウザ）。
 
+## 施工済・納品済 ⇔ 売上済（2026-12-10。taiyo-check の `planTaiyoDone`・`writeTaiyoDone`）
+
+- ユーザーの指示「申請書の施工済みであったり納品済みの分に関して受注残に転記したときに、受注残管理表の方では売上済みや施工済みって言うふうになっていませんので、
+  その部分も連動するようにしてください。…もし仮に受注管理表で施工済みにした場合は、申請書の方でも施工済みにするようにしてください」。
+- 申請書・見積書作成（住宅改修の src/sasaoka。`progressDone.ts`）のまとめ `taiyo-jutaku-sales-v1` に、行ごとの `done`（施工済）・`doneAt`（変えた時刻）と、
+  `tokuteiDone`（特定福祉用具の納品済を手で変えた案件）・`tokuteiDoneAt` が入る。`readTaiyoSales` が読む（特定福祉用具は手で変えた分、なければ `taiyo-tokutei-sales-v1` の状態が納品・集金）。
+- 受注残の行は状態を変えた時刻 `statusAt` を持つ（`updateOrderField` で status を変えたとき）。転記した行（`taiyoLinks`・前の版の `taiyoLink`）の
+  売上済とまとめの済がちがえば、**時刻の新しいほうに合わせる**（同じ時刻＝どちらも時刻のない前の版は「済」にそろえる）。1行に2つ以上の案件をまとめた行は全部が済のときだけ済。
+  - まとめのほうが新しい → MainApp の effect が `writeBatch` で行の `status`・`statusAt`（＝まとめの時刻）を直し、「申請書・見積書作成の施工済・納品済に合わせて、○件を売上済にしました」。
+  - 受注残のほうが新しい → この端末の localStorage `taiyo-progress-done-v1`（`{v: 1, offices: {営業所名: {キー: {done, at}}}}`）に書く。
+    申請書・見積書作成が開いたとき・画面に戻ったとき・storage のできごとで読み、同じ決まりで施工済・納品済を合わせる（`ProgressDoneSync.tsx`）。
+  - 読み込みが終わる前（`isLoading`）は何もしない（空の受注残で渡す分を消さない）。同じ直しは2度書かない（`taiyoDoneSent`）。
+  - まとめは storage のできごと・画面に戻ったときにも読み直す（`taiyoVer`）。
+- 転記：施工済・納品済の案件はお知らせに緑の「施工済」「納品済」の印。「転記」「まとめて転記」で初めから売上済（`statusAt` はまとめの時刻）。
+- つながるのは同じ端末で両方のアプリを開いたとき（localStorage）。ほかの端末へは、それぞれのアプリの同期で届く。
+- テスト：`test/taiyoCheck.test.mjs`（`planTaiyoDone`・`writeTaiyoDone`・`readTaiyoSales` の done）・`test/e2e-taiyo-done.mjs`（ブラウザ。`LOGIN_TEST=1` で login-test.html）。
+  `index.html` と `login-test.html` の taiyo-check の間は同じ（単体テストが確かめる）。
+- 公開（2026-12-10）：login-test.html だけ main に（index.html・manual.html はブランチだけ。ユーザーの「公開」のあと）。
+
 ## テスト
 
 ```sh
 cd /home/user/solar-silver-progress-app
 node --test "test/*.test.mjs"                     # 単体テスト（Node 22 では `node --test test/` の形は動かない。必ずこの形）
 sh test/harness/setup.sh <準備のフォルダ>          # 初めの1回：React・lucide-react・Babel を npm から入れて ESM にまとめ、Tailwind の CSS を作る
-node test/e2e-no-taiyo-link.mjs <準備のフォルダ> <画像を置くフォルダ>   # ブラウザのテスト（e2e-taiyo-transfer.mjs も同じ形）（Playwright は PLAYWRIGHT か /opt/node-tools の既定の場所）
+node test/e2e-no-taiyo-link.mjs <準備のフォルダ> <画像を置くフォルダ>   # ブラウザのテスト（e2e-taiyo-transfer.mjs・e2e-taiyo-done.mjs・e2e-member-name.mjs も同じ形。test/harness の fake-*.js を直したら準備のフォルダの lib にも写す）（Playwright は PLAYWRIGHT か /opt/node-tools の既定の場所）
 ```
 
 - ブラウザのテストは**本番の Firebase につながない**：`test/harness/open.mjs` が CDN と Firebase の URL を手元のもの・にせの Firestore（`fake-firebase-*.js`。`window.__fakeFS`・`window.__fakeWrites` にだけ書く）に差しかえ、localhost 以外の通信は止める（止めた URL は `blocked`）。
