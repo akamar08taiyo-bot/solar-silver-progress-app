@@ -518,6 +518,9 @@ const SectionHeader = ({ icon: Icon, title, subtitle }) => (
 const AutoSaveInput = React.memo(({ value, onSave, saveId, saveField, type = 'text', className = '', placeholder = '', step, initialValueOnFocus }) => {
   const [localVal, setLocalVal] = useState(value ?? (type === 'number' ? 0 : ''));
   const isEditing = useRef(false);
+  // 打ってまだ保存していない値があるか。変えていない欄から離れただけ（押して外しただけ）では保存しない
+  // （保存すると、事業所名の欄は区分＝依頼元を居宅・包括に、入退院の金額の欄は金額の向きを書きかえてしまう）
+  const isDirty = useRef(false);
   const timerRef = useRef(null);
 
   useEffect(() => {
@@ -529,6 +532,7 @@ const AutoSaveInput = React.memo(({ value, onSave, saveId, saveField, type = 'te
   const save = useCallback(
     (next) => {
       const finalValue = next === '' && type === 'number' ? 0 : next;
+      isDirty.current = false;
       if (saveId !== undefined && saveField !== undefined) onSave(saveId, saveField, finalValue);
       else onSave(finalValue);
       setTimeout(() => {
@@ -540,6 +544,7 @@ const AutoSaveInput = React.memo(({ value, onSave, saveId, saveField, type = 'te
 
   const onChange = (e) => {
     isEditing.current = true;
+    isDirty.current = true;
     const next = type === 'number' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value;
     setLocalVal(next);
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -548,12 +553,14 @@ const AutoSaveInput = React.memo(({ value, onSave, saveId, saveField, type = 'te
 
   const onBlur = () => {
     if (timerRef.current) clearTimeout(timerRef.current);
+    if (!isDirty.current) return;
     save(localVal);
   };
 
   const onFocus = () => {
     if (localVal !== '' || initialValueOnFocus === undefined) return;
     isEditing.current = true;
+    isDirty.current = true;
     setLocalVal(typeof initialValueOnFocus === 'function' ? initialValueOnFocus() : initialValueOnFocus);
   };
 
@@ -1056,7 +1063,8 @@ const NewEntryForm = React.memo(({ salespersons, onSubmit, selectedStaffId, onSt
     if (!data.customerName.trim() || submitting) return;
     setSubmitting(true);
     try {
-      await onSubmit(data);
+      // 月額・半月のボタンが出ない区分（特価ベッド・住宅改修・特定福祉用具・任意項目）は、前に選んだ「半月」が残っていても半分にしない
+      await onSubmit(showBillingToggle ? data : { ...data, billingType: 'full' });
       setData((prev) => ({ ...prev, customerName: '', careHomeName: '', careManagerName: '', amount: '', isCarryOver: false, hospitalPlanDate: '', taiyoLinks: undefined }));
     } catch {
       // エラー表示はonSubmit(handleEntrySubmit)側で行う。ここでは入力を保持するだけ。
@@ -2937,7 +2945,7 @@ const MainApp = ({ branchSetting, isAdmin = false, requestCount = 0, onOpenAdmin
             <button onClick={handleLogout} className="hidden sm:block text-xs font-bold text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3 py-2 rounded-xl">ログアウト</button>
             <button onClick={() => setShowUpdateConfirm(true)} className="flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 sm:px-3 py-2 rounded-xl"><CheckCircle2 size={15} /><span className="hidden sm:inline">更新確認</span><span className="sm:hidden">確認</span></button>
             <div className="hidden md:flex items-center bg-slate-50 rounded-xl p-1 shadow-inner border border-slate-200"><button onClick={() => setZoomLevel((p) => Math.max(0.6, p - 0.1))} className="p-1.5 text-slate-600 hover:text-blue-500 hover:bg-white rounded-lg"><ZoomOut size={16} /></button><span className="text-xs font-bold text-slate-800 w-10 text-center">{Math.round(zoomLevel * 100)}%</span><button onClick={() => setZoomLevel((p) => Math.min(1.5, p + 0.1))} className="p-1.5 text-slate-600 hover:text-blue-500 hover:bg-white rounded-lg"><ZoomIn size={16} /></button></div>
-            <div className="flex items-center gap-2 bg-slate-50 px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl shadow-inner border border-slate-200"><Calendar size={18} className="text-slate-500 hidden sm:block" /><input type="month" value={currentMonth} onChange={(e) => setCurrentMonth(e.target.value)} className="bg-transparent border-none text-sm sm:text-base font-bold text-slate-800 outline-none cursor-pointer" /></div>
+            <div className="flex items-center gap-2 bg-slate-50 px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl shadow-inner border border-slate-200"><Calendar size={18} className="text-slate-500 hidden sm:block" /><input type="month" value={currentMonth} onChange={(e) => { if (/^\d{4}-\d{2}$/.test(e.target.value)) setCurrentMonth(e.target.value); }} className="bg-transparent border-none text-sm sm:text-base font-bold text-slate-800 outline-none cursor-pointer" /></div>
           </div>
         </div>
       </header>
@@ -2965,7 +2973,7 @@ const MainApp = ({ branchSetting, isAdmin = false, requestCount = 0, onOpenAdmin
         {activeTab === 'hospital_list' && <section className="space-y-4"><SectionHeader icon={Users} title="入退院（予定）一覧" subtitle="Hospital Plan List" /><ListToolbar currentYear={currentYear} currentMonthNum={currentMonthNum} currentMonth={currentMonth} setCurrentMonth={setCurrentMonth} /><div className="flex flex-col md:flex-row gap-4 items-center justify-between"><div className="flex flex-col lg:flex-row gap-3 w-full md:w-auto"><StaffFilter salespersons={salespersons} value={listStaffId} setValue={setListStaffId} overallLabel={`${BRANCH_NAME} 全体`} /><ListSortControl value={listSortMode} setValue={setListSortMode} /></div><div className="flex flex-col sm:flex-row gap-2 w-full md:w-auto"><button onClick={handleMoveCheckedToPrevious} className="w-full md:w-auto text-slate-700 bg-white border border-slate-200 px-6 py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm hover:bg-slate-50"><RotateCcw size={18} className="-scale-x-100" />前月へ戻す</button></div></div><BranchSourceFilter currentFilter={listSourceFilter} onChange={setListSourceFilter} prefix="hospital-list" /><OrderTable items={listOrders} onUpdate={updateOrderField} onDelete={deleteOrder} salespersons={salespersons} showStaffName={listStaffId === 'all'} selectedCategory={HOSPITAL_PLAN_CATEGORY} onAddCategory={handleAddListRow} /></section>}
         {activeTab === 'analytics' && <AnalyticsView data={analyticsData} salespersons={salespersons} period={analyticsPeriod} setPeriod={setAnalyticsPeriod} staffId={analyticsStaffId} setStaffId={setAnalyticsStaffId} branchName={BRANCH_NAME} />}
         {activeTab === 'compliance' && <Usage />}
-        {activeTab === 'master' && <section className="space-y-6"><SectionHeader icon={Settings} title={`${BRANCH_NAME} マスタ設定`} subtitle="Master Settings" /><MasterSetupStatusCard isConfirmed={isMasterConfirmed} staffCount={salespersons.length} onConfirm={handleConfirmMasterSettings} /><div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">{salespersons.filter((s) => s?.id).map((s, idx) => <StaffMemberItem key={s.id} staff={s} isFirst={idx === 0} isLast={idx === salespersons.length - 1} onMove={handleMoveStaff} onUpdate={updateStaffField} onDelete={async (id) => { await deleteDoc(doc(db, ...basePath, 'staff', String(id))); showMessage('スタッフを削除しました'); }} />)}<AddStaffCard value={newStaffName} setValue={setNewStaffName} onAdd={async () => { if (!newStaffName) return; const newId = Date.now(); await setDoc(doc(db, ...basePath, 'staff', String(newId)), { id: newId, name: newStaffName, budgetRenovation: 0, targetRenovationCnt: 0, budgetEquipment: 0, targetEquipmentCnt: 0, targetRentalNew: 0, targetBedNew: 0, orderIndex: salespersons.length }); setNewStaffName(''); showMessage('追加しました'); }} /></div><ChartConfigCard chartConfig={chartConfig} onSave={handleUpdateChartConfig} /><DataPortabilityCard onExport={handleExportData} onImportClick={() => importFileRef.current?.click()} importRef={importFileRef} onImport={handleImportData} loginHistory={loginHistory} /></section>}
+        {activeTab === 'master' && <section className="space-y-6"><SectionHeader icon={Settings} title={`${BRANCH_NAME} マスタ設定`} subtitle="Master Settings" /><MasterSetupStatusCard isConfirmed={isMasterConfirmed} staffCount={salespersons.length} onConfirm={handleConfirmMasterSettings} /><div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">{salespersons.filter((s) => s?.id).map((s, idx) => <StaffMemberItem key={s.id} staff={s} isFirst={idx === 0} isLast={idx === salespersons.length - 1} onMove={handleMoveStaff} onUpdate={updateStaffField} onDelete={async (id) => { await deleteDoc(doc(db, ...basePath, 'staff', String(id))); showMessage('スタッフを削除しました'); }} />)}<AddStaffCard value={newStaffName} setValue={setNewStaffName} onAdd={async () => { if (!newStaffName.trim()) return; const newId = Date.now(); await setDoc(doc(db, ...basePath, 'staff', String(newId)), { id: newId, name: newStaffName, budgetRenovation: 0, targetRenovationCnt: 0, budgetEquipment: 0, targetEquipmentCnt: 0, targetRentalNew: 0, targetBedNew: 0, orderIndex: salespersons.length }); setNewStaffName(''); showMessage('追加しました'); }} /></div><ChartConfigCard chartConfig={chartConfig} onSave={handleUpdateChartConfig} /><DataPortabilityCard onExport={handleExportData} onImportClick={() => importFileRef.current?.click()} importRef={importFileRef} onImport={handleImportData} loginHistory={loginHistory} /></section>}
       </main>
       <div className="fixed bottom-4 right-6 text-[10px] text-slate-500 font-bold opacity-60 pointer-events-none z-50 print:hidden">太陽シルバーサービス㈱ {BRANCH_NAME}</div>
     </div>

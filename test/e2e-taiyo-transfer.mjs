@@ -15,6 +15,8 @@ mkdirSync(out, {recursive: true});
 const lib = path.join(harness, 'lib');
 // LOGIN_TEST=1：Google ログインの版（login-test.html）を確かめる。ログインの画面（App）は通らず、行橋の登録（member）で MainApp を開く
 const LOGIN_TEST = process.env.LOGIN_TEST === '1';
+// login-test.html はケアマネ名を使わない（ユーザーの指示「受注残管理アプリでは、ケアマネ名は不要」2026-12-07）：欄・注意・確かめがなく、転記でも入れない
+const CM = !LOGIN_TEST;
 let html = readFileSync(new URL(LOGIN_TEST ? '../login-test.html' : '../index.html', import.meta.url), 'utf8');
 if (LOGIN_TEST) {
   const root = "createRoot(document.getElementById('root')).render(<App />);";
@@ -83,7 +85,8 @@ for (const [name, viewport] of [['pc', {width: 1366, height: 900}], ['phone', {w
   assert.equal(await page.getByPlaceholder('お名前').inputValue(), '見本 二子');
   assert.equal(await page.getByPlaceholder('居宅名など').inputValue(), '見本地域包括支援センター');
   assert.equal(await page.getByPlaceholder('¥').inputValue(), '181818');
-  assert.equal(await page.getByPlaceholder('ケアマネジャーの名前').inputValue(), '見本 ケア子');
+  if (CM) assert.equal(await page.getByPlaceholder('ケアマネジャーの名前').inputValue(), '見本 ケア子');
+  else assert.equal(await page.getByPlaceholder('ケアマネジャーの名前').count(), 0);
   assert.doesNotMatch(await banner.innerText(), /ケアマネ名が申請書に入っていません/);
   const form = page.locator('form').filter({has: page.getByPlaceholder('お名前')});
   assert.equal(await form.locator('select').first().inputValue(), '1'); // 担当「見本 太郎」→ 担当者「見本」
@@ -95,7 +98,7 @@ for (const [name, viewport] of [['pc', {width: 1366, height: 900}], ['phone', {w
   let d = writes[0].data;
   assert.deepEqual([d.customerName, d.careHomeName, d.category, d.source, d.amount, d.salespersonId, d.targetMonth, d.status], ['見本 二子', '見本地域包括支援センター', '住宅改修', '包括', 181818, 1, MONTH, '未売上']);
   assert.deepEqual(d.taiyoLinks, ['jutaku:j2']);
-  assert.equal(d.careManagerName, '見本 ケア子');
+  assert.equal(d.careManagerName, CM ? '見本 ケア子' : '');
   assert.ok(!Object.values(d).includes(undefined), JSON.stringify(d)); // 本物の Firestore は undefined を受けつけない
   await banner.waitFor({state: 'detached', timeout: 5000});
   // 入ったのでお知らせから消える（重ねて転記できない）。【実費】の分は残る
@@ -111,8 +114,10 @@ for (const [name, viewport] of [['pc', {width: 1366, height: 900}], ['phone', {w
   assert.equal(await page.getByPlaceholder('お名前').inputValue(), '見本 二子【実費】');
   assert.equal(await page.getByPlaceholder('¥').inputValue(), '135273');
   // ケアマネ名が申請書にないときは確かめるように出す
-  assert.match(await banner.innerText(), /ケアマネ名が申請書に入っていません/);
-  assert.equal(await page.getByPlaceholder('ケアマネジャーの名前').inputValue(), '');
+  if (CM) {
+    assert.match(await banner.innerText(), /ケアマネ名が申請書に入っていません/);
+    assert.equal(await page.getByPlaceholder('ケアマネジャーの名前').inputValue(), '');
+  } else assert.doesNotMatch(await banner.innerText(), /ケアマネ/);
   await page.getByRole('button', {name: '案件を登録'}).click();
   await banner.waitFor({state: 'detached', timeout: 5000});
   writes = await orderWrites();
@@ -161,17 +166,22 @@ for (const [name, viewport] of [['pc', {width: 1366, height: 900}], ['phone', {w
   const notice = page.getByRole('status', {name: '受注残に入っていない売上'});
   await notice.waitFor({timeout: 5000});
   const nt = await notice.innerText();
-  assert.match(nt, /ケアマネ 見本 ケア子/);
-  assert.match(nt, /ケアマネ 例題 ケア男/);
-  assert.match(nt, /ケアマネ名なし/); // 【実費】の分
+  if (CM) {
+    assert.match(nt, /ケアマネ 見本 ケア子/);
+    assert.match(nt, /ケアマネ 例題 ケア男/);
+    assert.match(nt, /ケアマネ名なし/); // 【実費】の分
+  } else assert.doesNotMatch(nt, /ケアマネ/);
   await notice.getByRole('button', {name: 'まとめて転記（3件）'}).click();
   const dlg = page.getByRole('dialog', {name: 'まとめて転記'});
   await dlg.waitFor({timeout: 5000});
-  assert.equal(await dlg.getByLabel('見本 二子のケアマネ名').inputValue(), '見本 ケア子');
+  if (CM) assert.equal(await dlg.getByLabel('見本 二子のケアマネ名').inputValue(), '見本 ケア子');
+  else assert.doesNotMatch(await dlg.innerText(), /ケアマネ/);
   assert.equal(await dlg.getByLabel('見本 二子の居宅名').inputValue(), '見本地域包括支援センター');
-  assert.equal(await dlg.getByLabel('見本 三子のケアマネ名').inputValue(), '例題 ケア男');
-  assert.equal(await dlg.getByLabel('見本 二子【実費】のケアマネ名').inputValue(), '');
-  assert.match(await dlg.getByRole('alert').innerText(), /ケアマネ名が入っていない案件が1件あります/);
+  if (CM) {
+    assert.equal(await dlg.getByLabel('見本 三子のケアマネ名').inputValue(), '例題 ケア男');
+    assert.equal(await dlg.getByLabel('見本 二子【実費】のケアマネ名').inputValue(), '');
+    assert.match(await dlg.getByRole('alert').innerText(), /ケアマネ名が入っていない案件が1件あります/);
+  }
   assert.equal(await dlg.getByLabel('見本 二子の担当者').inputValue(), '1'); // 見本 太郎 → 見本
   assert.match(await dlg.innerText(), /「例題 二郎」が担当者にいません/);
   await dlg.getByLabel('見本 三子の担当者').selectOption('2');
@@ -180,10 +190,14 @@ for (const [name, viewport] of [['pc', {width: 1366, height: 900}], ['phone', {w
   // ケアマネ名がないまま登録しようとすると、もう一度確かめる
   await dlg.getByRole('button', {name: '3件を受注残に登録する'}).click();
   const ask = dlg.getByRole('alertdialog', {name: 'ケアマネ名の確かめ'});
-  await ask.waitFor({timeout: 5000});
-  assert.match(await ask.innerText(), /見本 二子【実費】/);
-  assert.deepEqual(await page.evaluate(() => (window.__fakeWrites || []).filter((w) => w.path.includes('/orders/'))), []);
-  if (name === 'pc') {
+  if (CM) {
+    await ask.waitFor({timeout: 5000});
+    assert.match(await ask.innerText(), /見本 二子【実費】/);
+    assert.deepEqual(await page.evaluate(() => (window.__fakeWrites || []).filter((w) => w.path.includes('/orders/'))), []);
+  }
+  if (!CM) {
+    // login-test.html：確かめずにそのまま登録する
+  } else if (name === 'pc') {
     // 戻って入れる → 確かめずに登録できる
     await ask.getByRole('button', {name: '戻って入れる'}).click();
     await dlg.getByLabel('見本 二子【実費】のケアマネ名').fill('見本 ケア子');
@@ -196,9 +210,9 @@ for (const [name, viewport] of [['pc', {width: 1366, height: 900}], ['phone', {w
   const ws = (await page.evaluate(() => (window.__fakeWrites || []).filter((w) => w.path.includes('/orders/')))).map((w) => w.data);
   assert.equal(ws.length, 3);
   const by = Object.fromEntries(ws.map((d) => [d.customerName, d]));
-  assert.deepEqual([by['見本 二子'].careHomeName, by['見本 二子'].careManagerName, by['見本 二子'].amount, by['見本 二子'].salespersonId, by['見本 二子'].category, by['見本 二子'].source], ['見本地域包括支援センター', '見本 ケア子', 181818, 1, '住宅改修', '包括']);
-  assert.equal(by['見本 二子【実費】'].careManagerName, name === 'pc' ? '見本 ケア子' : '');
-  assert.deepEqual([by['見本 三子'].careManagerName, by['見本 三子'].salespersonId, by['見本 三子'].category, by['見本 三子'].targetMonth], ['例題 ケア男', 2, '特定福祉用具販売', MONTH]);
+  assert.deepEqual([by['見本 二子'].careHomeName, by['見本 二子'].careManagerName, by['見本 二子'].amount, by['見本 二子'].salespersonId, by['見本 二子'].category, by['見本 二子'].source], ['見本地域包括支援センター', CM ? '見本 ケア子' : '', 181818, 1, '住宅改修', '包括']);
+  assert.equal(by['見本 二子【実費】'].careManagerName, CM && name === 'pc' ? '見本 ケア子' : '');
+  assert.deepEqual([by['見本 三子'].careManagerName, by['見本 三子'].salespersonId, by['見本 三子'].category, by['見本 三子'].targetMonth], [CM ? '例題 ケア男' : '', 2, '特定福祉用具販売', MONTH]);
   assert.deepEqual(by['見本 三子'].taiyoLinks, ['tokutei:t1']);
   for (const d of ws) assert.ok(!Object.values(d).includes(undefined), JSON.stringify(d));
   // 全部入ったのでお知らせは消える。受注残の一覧の事業所名の下にケアマネ名
